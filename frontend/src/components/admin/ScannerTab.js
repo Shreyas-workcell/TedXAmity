@@ -365,6 +365,7 @@ const ScannerTab = ({ token }) => {
 
   useEffect(() => {
     return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       const scanner = scannerRef.current;
       if (scanner) {
         scanner.stop().then(() => scanner.clear()).catch(() => {});
