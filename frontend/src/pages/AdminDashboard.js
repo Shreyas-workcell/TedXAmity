@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import GalleryTab from '@/components/admin/GalleryTab';
 import TeaserTab from '@/components/admin/TeaserTab';
+import ScannerTab from '@/components/admin/ScannerTab';
 import { BACKEND_URL } from '@/lib/api';
 
 const isVideoAsset = (url = '') => /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
@@ -44,6 +45,7 @@ const AdminDashboard = () => {
     return isStoredTokenUsable(storedToken) ? storedToken : '';
   });
   const [activeTab, setActiveTab] = useState('speakers');
+  const [role, setRole] = useState('');
   
   const [speakers, setSpeakers] = useState([]);
   const [events, setEvents] = useState([]);
@@ -59,9 +61,12 @@ const AdminDashboard = () => {
 
   const verifyToken = useCallback(async () => {
     try {
-      await axios.get(`${BACKEND_URL}/api/admin/verify`, {
+      const verifyRes = await axios.get(`${BACKEND_URL}/api/admin/verify`, {
         headers: { Authorization: `Bearer ${token}` }
       });
+      const userRole = verifyRes.data.role || 'admin';
+      setRole(userRole);
+      if (userRole === 'volunteer') setActiveTab('scanner');
       setIsAuthenticated(true);
     } catch (error) {
       localStorage.removeItem('admin_token');
@@ -90,6 +95,9 @@ const AdminDashboard = () => {
         password
       });
       const newToken = response.data.access_token;
+      const userRole = response.data.role || 'admin';
+      setRole(userRole);
+      if (userRole === 'volunteer') setActiveTab('scanner');
       setToken(newToken);
       localStorage.setItem('admin_token', newToken);
       setIsAuthenticated(true);
@@ -99,6 +107,7 @@ const AdminDashboard = () => {
   };
 
   const handleLogout = () => {
+    setRole('');
     localStorage.removeItem('admin_token');
     setToken('');
     setIsAuthenticated(false);
@@ -289,10 +298,6 @@ const AdminDashboard = () => {
               Login
             </Button>
           </form>
-          
-          <p className="text-white/40 text-xs text-center mt-6 font-sans">
-            Default: admin / TEDxAdmin@2026
-          </p>
         </div>
       </div>
     );
@@ -321,7 +326,10 @@ const AdminDashboard = () => {
 
       <div className="max-w-7xl mx-auto px-6 py-8">
         <div className="flex flex-wrap gap-2 mb-8 border-b border-white/10 pb-4">
-          {['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations'].map((tab) => (
+          {(role === 'volunteer'
+          ? ['scanner']
+          : ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'scanner']
+        ).map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -338,6 +346,7 @@ const AdminDashboard = () => {
 
         {activeTab === 'gallery' && <GalleryTab token={token} />}        
         {activeTab === 'teaser' && <TeaserTab token={token} />}
+        {activeTab === 'scanner' && <ScannerTab token={token} />}
 
         {(activeTab === 'speakers' || activeTab === 'events' || activeTab === 'team' || activeTab === 'active-events') && (
           <div className="mb-6">

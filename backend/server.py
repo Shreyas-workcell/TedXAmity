@@ -11,6 +11,9 @@ from typing import List, Optional
 from datetime import datetime, timezone, timedelta
 import jwt
 import uuid
+import hashlib
+import hmac
+import secrets
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -38,6 +41,7 @@ class AdminLogin(BaseModel):
 class AdminToken(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    role: str = "admin"
 
 class Speaker(BaseModel):
     id: Optional[str] = None
@@ -122,7 +126,7 @@ def create_access_token(data: dict):
     encoded_jwt = jwt.encode(to_encode, JWT_SECRET, algorithm="HS256")
     return encoded_jwt
 
-def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
+def decode_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
         token = credentials.credentials
         payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
@@ -132,17 +136,66 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
+
+def verify_token(payload: dict = Depends(decode_token)):
+    """Admin only. Used by all existing /admin endpoints."""
+    if payload.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return payload
+
+
+def verify_staff(payload: dict = Depends(decode_token)):
+    """Admin OR volunteer. Used only by the scanner endpoints."""
+    if payload.get("role") not in ("admin", "volunteer"):
+        raise HTTPException(status_code=403, detail="Access denied")
+    return payload
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), bytes.fromhex(salt), 200_000
+    ).hex()
+    return f"{salt}${digest}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    try:
+        salt, digest = stored.split("$", 1)
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), bytes.fromhex(salt), 200_000
+        ).hex()
+    except ValueError:
+        return False
+    return hmac.compare_digest(candidate, digest)
+
 # Auth endpoints
 @api_router.post("/admin/login", response_model=AdminToken)
 async def admin_login(credentials: AdminLogin):
+    # 1) Admin account (unchanged behaviour)
     if credentials.username == ADMIN_USERNAME and credentials.password == ADMIN_PASSWORD:
-        access_token = create_access_token({"sub": credentials.username, "role": "admin"})
-        return {"access_token": access_token, "token_type": "bearer"}
+        token = create_access_token({"sub": credentials.username, "role": "admin"})
+        return {"access_token": token, "token_type": "bearer", "role": "admin"}
+
+    # 2) Volunteer account
+    rows = fetch_rows(
+        "volunteers",
+        transform=lambda q: q.eq("username", credentials.username).limit(1),
+    )
+    if rows and check_password(credentials.password, rows[0]["password_hash"]):
+        token = create_access_token({"sub": rows[0]["username"], "role": "volunteer"})
+        return {"access_token": token, "token_type": "bearer", "role": "volunteer"}
+
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
+
 @api_router.get("/admin/verify")
-async def verify_admin(payload: dict = Depends(verify_token)):
-    return {"status": "authenticated", "user": payload.get("sub")}
+async def verify_admin(payload: dict = Depends(verify_staff)):
+    # Now also returns the role so the dashboard knows which tabs to show.
+    return {
+        "status": "authenticated",
+        "user": payload.get("sub"),
+        "role": payload.get("role"),
+    }
 
 # Speaker endpoints
 @api_router.get("/speakers", response_model=List[Speaker])
@@ -522,6 +575,172 @@ async def create_session(event_id: str, session: dict, payload: dict = Depends(v
 async def delete_session(session_id: str, payload: dict = Depends(verify_token)):
     supabase.table('event_sessions').delete().eq('id', session_id).execute()
     return {"status": "deleted"}
+
+
+# ---- Offline QR scanner + volunteers ----
+# Registration statuses that are allowed to enter (confirmed by the lead: "confirmed").
+CHECKIN_ALLOWED_STATUSES = {"confirmed"}
+
+
+def fetch_all(build_query, page_size: int = 1000):
+    """Supabase returns max 1000 rows per request, so read in pages."""
+    rows, start = [], 0
+    while True:
+        batch = build_query().range(start, start + page_size - 1).execute().data or []
+        rows.extend(batch)
+        if len(batch) < page_size:
+            return rows
+        start += page_size
+
+
+def parse_ts(value):
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+class VolunteerCreate(BaseModel):
+    username: str
+    password: str
+
+
+class CheckInItem(BaseModel):
+    registration_id: str
+    scanned_at: str  # ISO timestamp captured on the phone at scan time
+
+
+class CheckInBatch(BaseModel):
+    items: List[CheckInItem]
+
+
+# --- Admin only: manage volunteer logins -----------------------------------
+@api_router.post("/admin/volunteers")
+async def create_volunteer(data: VolunteerCreate, payload: dict = Depends(verify_token)):
+    username = data.username.strip()
+    if not username or len(data.password) < 8:
+        raise HTTPException(status_code=400, detail="Username required; password min 8 characters")
+    if username == ADMIN_USERNAME:
+        raise HTTPException(status_code=400, detail="Username not available")
+    if supabase.table("volunteers").select("id").eq("username", username).execute().data:
+        raise HTTPException(status_code=400, detail="Username already exists")
+    row = {
+        "id": str(uuid.uuid4()),
+        "username": username,
+        "password_hash": hash_password(data.password),
+    }
+    supabase.table("volunteers").insert(row).execute()
+    return {"id": row["id"], "username": username}
+
+
+@api_router.get("/admin/volunteers")
+async def list_volunteers(payload: dict = Depends(verify_token)):
+    return fetch_rows("volunteers", transform=lambda q: q.select("id,username,created_at"))
+
+
+@api_router.delete("/admin/volunteers/{volunteer_id}")
+async def delete_volunteer(volunteer_id: str, payload: dict = Depends(verify_token)):
+    supabase.table("volunteers").delete().eq("id", volunteer_id).execute()
+    return {"status": "deleted"}
+
+
+@api_router.get("/admin/checkins")
+async def get_checkins(payload: dict = Depends(verify_token)):
+    return fetch_all(lambda: supabase.table("check_ins").select("*").order("scanned_at", desc=True))
+
+
+# --- Admin + volunteer: scanner ---------------------------------------------
+@api_router.get("/scanner/events")
+async def scanner_events(payload: dict = Depends(verify_staff)):
+    """Events the volunteer can choose from before scanning (current + upcoming)."""
+    return fetch_rows(
+        "active_events",
+        transform=lambda q: q.select("id,title,event_date,venue,is_active"),
+    )
+
+
+@api_router.get("/scanner/attendees")
+async def scanner_attendees(event_id: str, payload: dict = Depends(verify_staff)):
+    """Attendee list the phone downloads before the event.
+    Only the fields needed for check-in are sent (no email, phone, DOB or receipts)."""
+
+    def build():
+        q = supabase.table("registrations").select("id,name,enrollment_number,status,event_id")
+        return q.eq("event_id", event_id)
+
+    regs = fetch_all(build)
+    checked = fetch_all(lambda: supabase.table("check_ins").select("registration_id,scanned_at"))
+    checked_map = {c["registration_id"]: c["scanned_at"] for c in checked}
+    return [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "enrollment_number": r["enrollment_number"],
+            "allowed": r["status"] in CHECKIN_ALLOWED_STATUSES,
+            "checked_in_at": checked_map.get(r["id"]),
+        }
+        for r in regs
+    ]
+
+
+@api_router.post("/scanner/checkins")
+async def sync_checkins(batch: CheckInBatch, payload: dict = Depends(verify_staff)):
+    """Receives pending check-ins from a phone. Safe to send the same batch twice.
+
+    Per-item result tells the phone what to do:
+      recorded / duplicate -> synced, remove from the queue
+      not_found / not_allowed -> remove from the queue and flag for the organisers
+      error -> keep in the queue and retry later
+    """
+    if len(batch.items) > 500:
+        raise HTTPException(status_code=400, detail="Send at most 500 check-ins per request")
+
+    volunteer = payload.get("sub")
+    results = []
+    for item in batch.items:
+        rid = item.registration_id.strip()
+        out = {"registration_id": rid}
+        try:
+            uuid.UUID(rid)  # rejects garbage / forged QR text early
+            reg = supabase.table("registrations").select("id,status").eq("id", rid).execute().data
+            if not reg:
+                out["result"] = "not_found"
+            elif reg[0]["status"] not in CHECKIN_ALLOWED_STATUSES:
+                out["result"] = "not_allowed"
+            else:
+                new_ts = parse_ts(item.scanned_at) or datetime.now(timezone.utc)
+                existing = (
+                    supabase.table("check_ins").select("id,scanned_at").eq("registration_id", rid).execute().data
+                )
+                if existing:
+                    old_ts = parse_ts(existing[0]["scanned_at"])
+                    if old_ts and new_ts < old_ts:  # keep the EARLIEST scan
+                        supabase.table("check_ins").update(
+                            {"scanned_at": new_ts.isoformat(), "volunteer": volunteer}
+                        ).eq("id", existing[0]["id"]).execute()
+                    out["result"] = "duplicate"
+                else:
+                    supabase.table("check_ins").insert(
+                        {
+                            "id": str(uuid.uuid4()),
+                            "registration_id": rid,
+                            "scanned_at": new_ts.isoformat(),
+                            "volunteer": volunteer,
+                        }
+                    ).execute()
+                    out["result"] = "recorded"
+        except ValueError:
+            out["result"] = "not_found"
+        except Exception as exc:
+            # Two phones syncing the same person at once -> unique constraint fires.
+            if "duplicate" in str(exc).lower() or "23505" in str(exc):
+                out["result"] = "duplicate"
+            else:
+                logger.exception("Check-in failed for %s", rid)
+                out["result"] = "error"
+        results.append(out)
+    return {"results": results}
 
 
 # Health check
