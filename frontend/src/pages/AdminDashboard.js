@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import GalleryTab from '@/components/admin/GalleryTab';
 import TeaserTab from '@/components/admin/TeaserTab';
 import ScannerTab from '@/components/admin/ScannerTab';
+import AttendanceTab from '@/components/admin/AttendanceTab';
 import { BACKEND_URL } from '@/lib/api';
 
 const isVideoAsset = (url = '') => /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
@@ -328,7 +329,7 @@ const AdminDashboard = () => {
         <div className="flex flex-wrap gap-2 mb-8 border-b border-white/10 pb-4">
           {(role === 'volunteer'
           ? ['scanner']
-          : ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'scanner']
+          : ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'attendance', 'scanner']
         ).map((tab) => (
             <button
               key={tab}
@@ -347,6 +348,7 @@ const AdminDashboard = () => {
         {activeTab === 'gallery' && <GalleryTab token={token} />}        
         {activeTab === 'teaser' && <TeaserTab token={token} />}
         {activeTab === 'scanner' && <ScannerTab token={token} />}
+        {activeTab === 'attendance' && <AttendanceTab token={token} />}
 
         {(activeTab === 'speakers' || activeTab === 'events' || activeTab === 'team' || activeTab === 'active-events') && (
           <div className="mb-6">

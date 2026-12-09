@@ -265,8 +265,11 @@ const ScannerTab = ({ token }) => {
           );
         }
       }
+      // stale answer: the user switched test mode while we were loading
+      if (useFakeRef.current !== useFake) return;
       setEvents(list);
       const saved = useFake ? FAKE_EVENT.id : await db.get('meta', 'eventId');
+      if (useFakeRef.current !== useFake) return;
       setEventId(list.some((e) => e.id === saved) ? saved : '');
     } catch (err) {
       console.error('Could not load events:', err);

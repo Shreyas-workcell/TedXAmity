@@ -743,6 +743,50 @@ async def sync_checkins(batch: CheckInBatch, payload: dict = Depends(verify_staf
     return {"results": results}
 
 
+# --- Admin only: attendance report ---
+@api_router.get("/admin/attendance")
+async def get_attendance(event_id: str, payload: dict = Depends(verify_token)):
+    """Admin only: who was checked in for an event (used for the OD list)."""
+    try:
+        regs = fetch_all(
+            lambda: supabase.table("registrations")
+            .select("id,name,enrollment_number,course,school,status")
+            .eq("event_id", event_id)
+            .order("created_at")
+        )
+        checks = fetch_all(
+            lambda: supabase.table("check_ins").select("registration_id,scanned_at,volunteer").order("scanned_at")
+        )
+    except Exception as exc:
+        logger.exception("Attendance lookup failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Attendance data is not available yet (the check_ins table may not be set up).",
+        )
+    by_id = {r["id"]: r for r in regs}
+    attendees = []
+    for c in checks:
+        r = by_id.get(c["registration_id"])
+        if r:
+            attendees.append(
+                {
+                    "registration_id": r["id"],
+                    "name": r["name"],
+                    "enrollment_number": r["enrollment_number"],
+                    "course": r["course"],
+                    "school": r["school"],
+                    "scanned_at": c["scanned_at"],
+                    "volunteer": c.get("volunteer"),
+                }
+            )
+    return {
+        "total_registered": len(regs),
+        "total_confirmed": sum(1 for r in regs if r["status"] in CHECKIN_ALLOWED_STATUSES),
+        "total_checked_in": len(attendees),
+        "attendees": attendees,
+    }
+
+
 # Health check
 @api_router.get("/")
 async def root():
