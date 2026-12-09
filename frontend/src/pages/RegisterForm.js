@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { BACKEND_URL } from '@/lib/api';
 import { ArrowLeft, CheckCircle } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 
 const RegisterForm = () => {
   const { eventId } = useParams();
@@ -15,6 +16,7 @@ const RegisterForm = () => {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [registrationId, setRegistrationId] = useState('');
 
   const [formData, setFormData] = useState({
     name: '',
@@ -48,10 +50,11 @@ const RegisterForm = () => {
     setSubmitting(true);
 
     try {
-      await axios.post(`${BACKEND_URL}/api/register`, {
+      const response = await axios.post(`${BACKEND_URL}/api/register`, {
         event_id: eventId,
         ...formData
       });
+      setRegistrationId(response.data.registration_id);
       setSuccess(true);
     } catch (error) {
       console.error('Error submitting:', error);
@@ -95,8 +98,18 @@ const RegisterForm = () => {
             Registration Submitted!
           </h2>
           <p className="text-white/70 font-sans mb-8">
-            Thank you for registering. You'll receive a confirmation email soon.
+            Thank you for registering. Save this pass and present it at entry.
           </p>
+          {registrationId && (
+            <div className="mb-8">
+              <div className="bg-white rounded-xl p-4 inline-block">
+                <QRCodeSVG value={registrationId} size={220} level="M" includeMargin />
+              </div>
+              <p className="text-white/40 text-xs mt-3 break-all">
+                Pass ID: {registrationId}
+              </p>
+            </div>
+          )}
           <Button
             onClick={() => navigate('/')}
             className="bg-brand-red hover:bg-brand-ember text-white"

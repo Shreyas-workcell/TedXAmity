@@ -53,6 +53,8 @@ const AdminDashboard = () => {
   const [team, setTeam] = useState([]);
   const [activeEvents, setActiveEvents] = useState([]);
   const [registrations, setRegistrations] = useState([]);
+  const [volunteers, setVolunteers] = useState([]);
+  const [newVolunteer, setNewVolunteer] = useState({ username: '', password: '' });
   
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
@@ -133,6 +135,9 @@ const AdminDashboard = () => {
       } else if (activeTab === 'registrations') {
         const res = await axios.get(`${BACKEND_URL}/api/admin/registrations`, config);
         setRegistrations(res.data);
+      } else if (activeTab === 'volunteers') {
+        const res = await axios.get(`${BACKEND_URL}/api/admin/volunteers`, config);
+        setVolunteers(res.data);
       }
     } catch (error) {
       console.error('Error loading data:', error);
@@ -209,6 +214,47 @@ const AdminDashboard = () => {
       loadData();
     } catch (error) {
       console.error('Error deleting:', error);
+    }
+  };
+
+  const handleRegistrationStatus = async (registrationId, status) => {
+    try {
+      await axios.put(
+        `${BACKEND_URL}/api/admin/registrations/${registrationId}/status`,
+        { status },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      loadData();
+    } catch (error) {
+      alert(error?.response?.data?.detail || 'Could not update registration status');
+    }
+  };
+
+  const handleCreateVolunteer = async (event) => {
+    event.preventDefault();
+    try {
+      await axios.post(
+        `${BACKEND_URL}/api/admin/volunteers`,
+        newVolunteer,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setNewVolunteer({ username: '', password: '' });
+      loadData();
+    } catch (error) {
+      alert(error?.response?.data?.detail || 'Could not create volunteer');
+    }
+  };
+
+  const handleDeleteVolunteer = async (volunteerId) => {
+    if (!window.confirm('Remove this volunteer login?')) return;
+    try {
+      await axios.delete(
+        `${BACKEND_URL}/api/admin/volunteers/${volunteerId}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      loadData();
+    } catch (error) {
+      alert(error?.response?.data?.detail || 'Could not remove volunteer');
     }
   };
 
@@ -329,7 +375,7 @@ const AdminDashboard = () => {
         <div className="flex flex-wrap gap-2 mb-8 border-b border-white/10 pb-4">
           {(role === 'volunteer'
           ? ['scanner']
-          : ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'attendance', 'scanner']
+          : ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'attendance', 'scanner', 'volunteers']
         ).map((tab) => (
             <button
               key={tab}
@@ -378,7 +424,76 @@ const AdminDashboard = () => {
           <ActiveEventsList events={activeEvents} onEdit={(item) => { setEditingItem(item); setShowModal(true); }} onDelete={handleDelete} />
         )}
         {activeTab === 'registrations' && (
-          <RegistrationsList registrations={registrations} onDelete={handleDelete} />
+          <RegistrationsList
+            registrations={registrations}
+            onDelete={handleDelete}
+            onStatusChange={handleRegistrationStatus}
+          />
+        )}
+        {activeTab === 'volunteers' && (
+          <div className="space-y-4">
+            <form
+              onSubmit={handleCreateVolunteer}
+              className="bg-[#0A0A0A] border border-white/10 rounded-xl p-6 grid md:grid-cols-[1fr_1fr_auto] gap-3 items-end"
+            >
+              <div>
+                <label className="text-white/60 text-xs mb-2 block">Volunteer username</label>
+                <Input
+                  value={newVolunteer.username}
+                  onChange={(event) => setNewVolunteer({ ...newVolunteer, username: event.target.value })}
+                  className="bg-black border-white/20 text-white"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-white/60 text-xs mb-2 block">Password (minimum 8 characters)</label>
+                <Input
+                  type="password"
+                  value={newVolunteer.password}
+                  onChange={(event) => setNewVolunteer({ ...newVolunteer, password: event.target.value })}
+                  className="bg-black border-white/20 text-white"
+                  minLength={8}
+                  required
+                />
+              </div>
+              <Button type="submit" className="bg-brand-red hover:bg-brand-ember text-white">
+                <Plus className="w-4 h-4 mr-2" />
+                Add Volunteer
+              </Button>
+            </form>
+
+            <div className="bg-[#0A0A0A] border border-white/10 rounded-xl p-6">
+              {volunteers.length === 0 ? (
+                <p className="text-white/40">No volunteer accounts yet</p>
+              ) : (
+                <div className="space-y-3">
+                  {volunteers.map((volunteer) => (
+                    <div
+                      key={volunteer.id}
+                      className="flex items-center justify-between border-b border-white/5 pb-3 last:border-0 last:pb-0"
+                    >
+                      <div>
+                        <p className="text-white font-bold">{volunteer.username}</p>
+                        {volunteer.created_at && (
+                          <p className="text-white/40 text-xs">
+                            Added {new Date(volunteer.created_at).toLocaleString()}
+                          </p>
+                        )}
+                      </div>
+                      <Button
+                        onClick={() => handleDeleteVolunteer(volunteer.id)}
+                        variant="outline"
+                        size="sm"
+                        className="border-red-500 text-red-500 hover:bg-red-500 hover:text-white"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </div>
 
@@ -851,7 +966,7 @@ const ActiveEventsList = ({ events, onEdit, onDelete }) => (
 );
 
 // Registrations List
-const RegistrationsList = ({ registrations, onDelete }) => (
+const RegistrationsList = ({ registrations, onDelete, onStatusChange }) => (
   <div className="space-y-4">
     <div className="bg-[#0A0A0A] border border-white/10 rounded-xl p-4 mb-4">
       <p className="text-white/60 font-sans text-sm">
@@ -899,6 +1014,27 @@ const RegistrationsList = ({ registrations, onDelete }) => (
                   </a>
                 </div>
               )}
+              <div className="col-span-2">
+                <p className="text-white/40 text-xs mb-2">Registration Status</p>
+                <div className="flex flex-wrap gap-2">
+                  {['confirmed', 'cancelled', 'pending'].map((status) => (
+                    <Button
+                      key={status}
+                      onClick={() => onStatusChange(reg.id, status)}
+                      disabled={reg.status === status}
+                      variant="outline"
+                      size="sm"
+                      className={
+                        reg.status === status
+                          ? 'border-brand-red text-brand-red'
+                          : 'border-white/20 text-white/70'
+                      }
+                    >
+                      {status.charAt(0).toUpperCase() + status.slice(1)}
+                    </Button>
+                  ))}
+                </div>
+              </div>
             </div>
             <Button
               onClick={() => onDelete(reg.id)}

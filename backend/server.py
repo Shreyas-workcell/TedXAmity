@@ -615,6 +615,10 @@ class CheckInBatch(BaseModel):
     items: List[CheckInItem]
 
 
+class RegistrationStatusUpdate(BaseModel):
+    status: str
+
+
 # --- Admin only: manage volunteer logins -----------------------------------
 @api_router.post("/admin/volunteers")
 async def create_volunteer(data: VolunteerCreate, payload: dict = Depends(verify_token)):
@@ -648,6 +652,27 @@ async def delete_volunteer(volunteer_id: str, payload: dict = Depends(verify_tok
 @api_router.get("/admin/checkins")
 async def get_checkins(payload: dict = Depends(verify_token)):
     return fetch_all(lambda: supabase.table("check_ins").select("*").order("scanned_at", desc=True))
+
+
+@api_router.put("/admin/registrations/{registration_id}/status")
+async def update_registration_status(
+    registration_id: str,
+    update: RegistrationStatusUpdate,
+    payload: dict = Depends(verify_token),
+):
+    status = update.status.strip().lower()
+    if status not in {"pending", "confirmed", "cancelled"}:
+        raise HTTPException(status_code=400, detail="Invalid registration status")
+
+    response = (
+        supabase.table("registrations")
+        .update({"status": status})
+        .eq("id", registration_id)
+        .execute()
+    )
+    if not response.data:
+        raise HTTPException(status_code=404, detail="Registration not found")
+    return response.data[0]
 
 
 # --- Admin + volunteer: scanner ---------------------------------------------

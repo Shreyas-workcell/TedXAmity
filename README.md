@@ -47,6 +47,7 @@ A premium, cinematic TEDx event website with custom flame cursor, dynamic conten
 2. Copy the SQL from `/app/backend/supabase_setup.sql`
 3. Run it in Supabase SQL Editor
 4. Create a storage bucket named `tedx-assets` (set to public)
+5. Run `backend/supabase_updates.sql` in the Supabase SQL Editor to create the registration, volunteer, and check-in tables
 
 ### 2. Environment Variables
 

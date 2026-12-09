@@ -123,6 +123,26 @@ CREATE TABLE IF NOT EXISTS attendance (
     marked_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc'::text, NOW())
 );
 
+-- Scanner volunteers
+CREATE TABLE IF NOT EXISTS volunteers (
+    id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc'::text, NOW())
+);
+
+-- Server-side attendance created by the QR scanner
+CREATE TABLE IF NOT EXISTS check_ins (
+    id TEXT PRIMARY KEY,
+    registration_id TEXT NOT NULL REFERENCES registrations(id) ON DELETE CASCADE,
+    scanned_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    volunteer TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc'::text, NOW()),
+    UNIQUE (registration_id)
+);
+
+CREATE INDEX IF NOT EXISTS check_ins_scanned_at_idx ON check_ins(scanned_at DESC);
+
 -- Enable RLS
 ALTER TABLE gallery_rows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE teaser_content ENABLE ROW LEVEL SECURITY;
