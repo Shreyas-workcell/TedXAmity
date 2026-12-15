@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+supabase
+resend
+python-dotenv
+qrcode[pil]
