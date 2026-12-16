@@ -863,42 +863,22 @@ def sync_event_seats_filled(event_id: str) -> int:
 
 
 # Active events endpoints (for registration)
-@api_router.get("/active-events")
-async def get_active_events():
-    events = fetch_rows('active_events', transform=lambda query: query.eq('is_active', True))
-    if not events:
-        return events
+def event_availability(event):
+    claimed = get_event_registration_count(event['id'])
+    holds = supabase.table('seat_reservations').select('id', count='exact', head=True).eq('event_id', event['id']).in_('state', ['ALLOCATED', 'PAYMENT_PENDING']).execute()
+    return {**event, 'seats_filled': claimed, 'confirmed_seats': claimed,
+            'occupied_seats': claimed + (holds.count or 0)}
 
-    event_ids = [ev['id'] for ev in events if ev.get('id')]
-    counts_by_event = {eid: 0 for eid in event_ids}
-    if event_ids:
-        regs = supabase.table('registrations').select('event_id').in_('event_id', event_ids).execute()
-        for row in regs.data or []:
-            eid = row.get('event_id')
-            if eid in counts_by_event:
-                counts_by_event[eid] += 1
+@api_router.get('/active-events')
+def get_active_events():
+    return [event_availability(event) for event in fetch_rows('active_events', transform=lambda q: q.eq('is_active', True))]
 
-    for ev in events:
-        eid = ev.get('id')
-        if eid in counts_by_event:
-            actual_count = counts_by_event[eid]
-            if ev.get('seats_filled') != actual_count:
-                supabase.table('active_events').update({'seats_filled': actual_count}).eq('id', eid).execute()
-            ev['seats_filled'] = actual_count
-
-    return events
-
-@api_router.get("/active-events/{event_id}")
-async def get_active_event(event_id: str):
-    response = supabase.table('active_events').select("*").eq('id', event_id).execute()
-    if not response.data:
-        raise HTTPException(status_code=404, detail="Event not found")
-    event = response.data[0]
-    actual_count = get_event_registration_count(event_id)
-    if event.get('seats_filled') != actual_count:
-        supabase.table('active_events').update({'seats_filled': actual_count}).eq('id', event_id).execute()
-    event['seats_filled'] = actual_count
-    return event
+@api_router.get('/active-events/{event_id}')
+def get_active_event(event_id: str):
+    rows = supabase.table('active_events').select('*').eq('id', event_id).execute().data
+    if not rows:
+        raise HTTPException(404, 'Event not found')
+    return event_availability(rows[0])
 
 # File upload endpoint
 @api_router.post("/admin/upload")
@@ -948,241 +928,18 @@ def generate_qr_png_bytes(payload: dict) -> bytes:
     return buffer.getvalue()
 
 
-# Registration submission endpoint
-@api_router.post("/register")
-async def submit_registration(registration: dict):
-    uploaded_qr_path = None
-    try:
-        event_id = (registration.get("event_id") or "").strip()
-        if not event_id:
-            raise HTTPException(status_code=400, detail="Event ID is required.")
+# Registration and tickets are served through capability-authenticated queue routes.
+from backend.reservations import make_router
+app.include_router(make_router(supabase))
 
-        # Validate participant category and fields before acquiring the event lock
-        category = (registration.get("participant_category") or "amity").strip().lower()
-        if category not in ("amity", "external"):
-            raise HTTPException(status_code=400, detail="Invalid participant category.")
-
-        name = (registration.get("name") or "").strip()
-        email = (registration.get("email") or "").strip().lower()
-        contact_number = (registration.get("contact_number") or "").strip()
-
-        if not name or not email or not contact_number:
-            raise HTTPException(status_code=400, detail="Full Name, Email, and Contact Number are required.")
-        if not EMAIL_REGEX.match(email):
-            raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-
-        if category == "amity":
-            enrollment_number = (registration.get("enrollment_number") or "").strip()
-            dob = (registration.get("dob") or "").strip()
-            course = (registration.get("course") or "").strip()
-            school = (registration.get("school") or "").strip()
-            if not all([enrollment_number, dob, course, school]):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Enrollment Number, Date of Birth, Course, and School are required for Amity students.",
-                )
-            organization = None
-        else:
-            organization = (registration.get("organization") or "").strip()
-            if not organization:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Organization / Institution is required for External participants.",
-                )
-            enrollment_number = None
-            dob = None
-            course = None
-            school = None
-
-        async with _event_registration_locks[event_id]:
-            # Fetch active event and check actual capacity from registrations table
-            event_res = supabase.table("active_events").select("*").eq("id", event_id).eq("is_active", True).execute()
-            if not event_res.data:
-                raise HTTPException(status_code=404, detail="Active event not found.")
-            event = event_res.data[0]
-
-            total_seats = event.get("total_seats") or 0
-            current_count = get_event_registration_count(event_id)
-            if total_seats > 0 and current_count >= total_seats:
-                raise HTTPException(status_code=400, detail="Registration is closed because this event is full.")
-
-            # Prevent duplicate registration for the same event & email
-            existing_email = (
-                supabase.table("registrations")
-                .select("id, uid")
-                .eq("event_id", event_id)
-                .ilike("email", email)
-                .execute()
-            )
-            if existing_email.data:
-                raise HTTPException(
-                    status_code=409,
-                    detail="This email address is already registered for this event.",
-                )
-
-            # Payment receipt check (preserved for both categories when paid)
-            payment_receipt_url = (registration.get("payment_receipt_url") or "").strip()
-            is_paid = bool(event.get("is_paid"))
-            payable_amount = str(event.get("fee_amount") or "").strip() if is_paid else "Free"
-
-            if is_paid and not payment_receipt_url:
-                raise HTTPException(status_code=400, detail="Payment receipt URL is required for paid events.")
-
-            payment_hash = None
-            if payment_receipt_url:
-                payment_hash = hashlib.md5(payment_receipt_url.encode()).hexdigest()
-                existing_receipt = (
-                    supabase.table("registrations")
-                    .select("id")
-                    .eq("payment_receipt_hash", payment_hash)
-                    .execute()
-                )
-                if existing_receipt.data:
-                    raise HTTPException(status_code=400, detail="This payment receipt has already been used.")
-
-            # Generate unique UID, secure ticket token, and QR code with retry on rare collision
-            inserted_record = None
-            last_error = None
-            for _ in range(5):
-                uid = generate_registration_uid()
-                ticket_token = secrets.token_urlsafe(24)
-                qr_path = f"qr-tickets/{uid}.png"
-
-                qr_payload = {
-                    "uid": uid,
-                    "token": ticket_token,
-                    "event_id": event_id,
-                }
-                qr_bytes = generate_qr_png_bytes(qr_payload)
-
-                supabase.storage.from_("tedx-assets").upload(
-                    qr_path,
-                    qr_bytes,
-                    {"content-type": "image/png", "upsert": "false"},
-                )
-                uploaded_qr_path = qr_path
-                qr_ticket_url = supabase.storage.from_("tedx-assets").get_public_url(qr_path)
-
-                reg_dict = {
-                    "id": str(uuid.uuid4()),
-                    "event_id": event_id,
-                    "participant_category": category,
-                    "uid": uid,
-                    "ticket_token": ticket_token,
-                    "qr_ticket_url": qr_ticket_url,
-                    "qr_ticket_path": qr_path,
-                    "payable_amount": payable_amount,
-                    "name": name,
-                    "enrollment_number": enrollment_number,
-                    "dob": dob,
-                    "contact_number": contact_number,
-                    "email": email,
-                    "course": course,
-                    "school": school,
-                    "organization": organization,
-                    "selected_sessions": registration.get("selected_sessions", []),
-                    "payment_receipt_url": payment_receipt_url,
-                    "payment_receipt_hash": payment_hash,
-                    "status": "pending",
-                }
-
-                try:
-                    response = supabase.table("registrations").insert(reg_dict).execute()
-                    if response.data:
-                        inserted_record = response.data[0]
-                        break
-                except Exception as insert_err:
-                    last_error = insert_err
-                    # Clean up uploaded QR before retrying or failing
-                    try:
-                        supabase.storage.from_("tedx-assets").remove([qr_path])
-                    except Exception:
-                        pass
-                    uploaded_qr_path = None
-                    err_str = str(insert_err).lower()
-                    if "registrations_uid_unique" in err_str or "registrations_ticket_token_unique" in err_str:
-                        continue
-                    raise
-
-            if not inserted_record:
-                raise HTTPException(status_code=500, detail=f"Failed to save registration: {last_error}")
-
-            # Cross-worker safety check: verify this registration is within total_seats
-            if total_seats > 0:
-                allowed_rows = (
-                    supabase.table("registrations")
-                    .select("id")
-                    .eq("event_id", event_id)
-                    .order("created_at", desc=False)
-                    .order("id", desc=False)
-                    .limit(total_seats)
-                    .execute()
-                )
-                allowed_ids = {row["id"] for row in (allowed_rows.data or [])}
-                if inserted_record["id"] not in allowed_ids:
-                    supabase.table("registrations").delete().eq("id", inserted_record["id"]).execute()
-                    if uploaded_qr_path:
-                        try:
-                            supabase.storage.from_("tedx-assets").remove([uploaded_qr_path])
-                        except Exception:
-                            pass
-                        uploaded_qr_path = None
-                    sync_event_seats_filled(event_id)
-                    raise HTTPException(status_code=400, detail="Registration is closed because this event is full.")
-
-            # Sync seats_filled from actual registrations count
-            sync_event_seats_filled(event_id)
-
-        # Update session seats if sessions selected
-        for session_id in registration.get("selected_sessions", []):
-            session = supabase.table("event_sessions").select("seats_filled").eq("id", session_id).execute()
-            if session.data:
-                new_count = (session.data[0]["seats_filled"] or 0) + 1
-                supabase.table("event_sessions").update({"seats_filled": new_count}).eq("id", session_id).execute()
-
-        return {
-            "status": "success",
-            "registration_id": inserted_record["id"],
-            "uid": inserted_record["uid"],
-            "ticket_token": inserted_record["ticket_token"],
-            "qr_ticket_url": inserted_record["qr_ticket_url"],
-            "qr_ticket_path": inserted_record["qr_ticket_path"],
-            "participant_category": inserted_record["participant_category"],
-            "name": inserted_record["name"],
-            "email": inserted_record["email"],
-            "payable_amount": inserted_record.get("payable_amount"),
-            "created_at": inserted_record.get("created_at"),
-            "event": {
-                "id": event["id"],
-                "title": event.get("title"),
-                "theme": event.get("theme"),
-                "event_date": event.get("event_date"),
-                "venue": event.get("venue"),
-            },
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        if uploaded_qr_path:
-            try:
-                supabase.storage.from_("tedx-assets").remove([uploaded_qr_path])
-            except Exception:
-                pass
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Ticket retrieval endpoint (for ticket lookup / email distribution integration)
+# Legacy ticket lookup now requires the existing admin identity. Participants use
+# their reservation token; a guessable UID must not expose attendee information.
 @api_router.get("/registrations/{uid}/ticket")
-async def get_registration_ticket(uid: str):
-    response = (
-        supabase.table("registrations")
-        .select("id, uid, event_id, participant_category, name, email, organization, payable_amount, qr_ticket_url, qr_ticket_path, ticket_token, status, created_at")
-        .eq("uid", uid)
-        .execute()
-    )
-    if not response.data:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-    return response.data[0]
+async def get_registration_ticket(uid: str, payload: dict = Depends(verify_token)):
+    rows = supabase.table('registrations').select('*').eq('uid', uid).execute().data
+    if not rows:
+        raise HTTPException(404, 'Ticket not found')
+    return rows[0]
 
 # Admin - Get all registrations
 @api_router.get("/admin/registrations")
@@ -1353,3 +1110,22 @@ app.add_middleware(
     allow_headers=["*"],
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
 )
+
+# Keep the CRA frontend and API on one origin. Static assets stay behind the gate.
+from starlette.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from backend.demo_access import DemoAccessMiddleware
+
+class SPAStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404 or path.startswith('api/') or '.' in path.rsplit('/', 1)[-1]:
+                raise
+            return await super().get_response('index.html', scope)
+
+frontend_build = ROOT_DIR.parent / 'frontend' / 'build'
+if frontend_build.is_dir():
+    app.mount('/', SPAStaticFiles(directory=frontend_build, html=True), name='frontend')
+app.add_middleware(DemoAccessMiddleware)

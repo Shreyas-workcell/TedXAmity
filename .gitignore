@@ -84,3 +84,7 @@ android-sdk/ frontend/node_modules/.cache/default-development/0.pack
 *.env.*
 .env
 .venv-1/
+
+# Checked-in templates contain names only; never real credentials.
+!backend/.env.example
+frontend/build/
