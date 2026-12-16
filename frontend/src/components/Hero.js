@@ -6,7 +6,7 @@ import { ChevronDown, Volume2, VolumeX } from 'lucide-react';
 import axios from 'axios';
 import { BACKEND_URL } from '@/lib/api';
 
-export const Hero = () => {
+export const Hero = ({ showRegistration, showAbout }) => {
   const [teaser, setTeaser] = useState(null);
   const [isMuted, setIsMuted] = useState(true);
   const [hasAudio, setHasAudio] = useState(false);
@@ -172,7 +172,7 @@ export const Hero = () => {
               "One Spark... Endless Possibilities"
             </motion.p>
 
-            <motion.button
+            {showRegistration && <motion.button
               initial={{ opacity: 0, y: 30 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.8, delay: 1 }}
@@ -181,7 +181,7 @@ export const Hero = () => {
               data-testid="hero-register-btn"
             >
               Join the Movement
-            </motion.button>
+            </motion.button>}
           </motion.div>
 
           {/* Right Side - Video/Poster Frame */}
@@ -248,7 +248,7 @@ export const Hero = () => {
         </div>
       </div>
 
-      <motion.button
+      {showAbout && <motion.button
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: 0.8, delay: 1.4 }}
@@ -257,7 +257,7 @@ export const Hero = () => {
         data-testid="scroll-indicator"
       >
         <ChevronDown className="w-8 h-8 animate-bounce" />
-      </motion.button>
+      </motion.button>}
     </section>
   );
 };

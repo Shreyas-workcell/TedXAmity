@@ -18,3 +18,9 @@ The current task is to get the FCFS registration changes running in a private fa
 4. Promote the verified preview to the stable demo domain. Recheck the stable URL signed out and signed in. Faculty viewers must pass the project's Vercel Authentication and the app password prompt. Share the password separately from the URL.
 
 The production frontend build passed. Local verification covered 61 backend API and access tests, four PostgreSQL integration tests, and seven frontend tests. See [implementation details](IMPLEMENTATION.md), [Vercel configuration](VERCEL_DEMO.md), and the [deferred admin checklist](ADMIN_PENDING.md). Keep credentials in Vercel environment settings or an ignored local environment file.
+
+## Ceremony reveal controls
+
+Apply `backend/ceremony_migration.sql` to the deployment's database. In Admin → Ceremony, enable ceremony mode to start using the saved reveal plan. A fresh plan keeps Home visible and hides every configurable section. Reveal or hide sections individually, or schedule them using the timezone displayed on the admin page. Saving a new action replaces the previous schedule for that section. Public pages check for changes about every four seconds. Turning ceremony mode off shows all sections and preserves the plan.
+
+Resend delivery and the camera check-in test remain pending.

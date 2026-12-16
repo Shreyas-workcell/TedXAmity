@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import CeremonyTab from '@/components/admin/CeremonyTab';
 import GalleryTab from '@/components/admin/GalleryTab';
 import TeaserTab from '@/components/admin/TeaserTab';
 import ScannerTab from '@/components/admin/ScannerTab';
@@ -398,7 +399,7 @@ const AdminDashboard = () => {
     );
   }
 
-  const allTabs = ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'volunteers', 'scanner'];
+  const allTabs = ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'volunteers', 'scanner', 'ceremony'];
   const visibleTabs = user?.role === 'volunteer' ? ['scanner'] : allTabs;
   const activeDashboardTab = user?.role === 'volunteer' ? 'scanner' : activeTab;
 
@@ -443,6 +444,7 @@ const AdminDashboard = () => {
           ))}
         </div>
 
+        {activeDashboardTab === 'ceremony' && user?.role === 'admin' && <CeremonyTab token={token} />}
         {activeDashboardTab === 'gallery' && <GalleryTab token={token} />}
         {activeDashboardTab === 'teaser' && <TeaserTab token={token} />}
         {activeDashboardTab === 'volunteers' && user?.role === 'admin' && <VolunteersTab token={token} />}

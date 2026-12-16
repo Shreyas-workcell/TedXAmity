@@ -1100,6 +1100,9 @@ def fetch_rows(table: str, *, empty_default=None, transform=None):
 
 
 # Include router
+from backend.ceremony import make_ceremony_router
+
+app.include_router(make_ceremony_router(supabase, verify_token))
 app.include_router(api_router)
 
 app.add_middleware(

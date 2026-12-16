@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion';
 import { Instagram, Linkedin, Youtube, Mail, MapPin } from 'lucide-react';
 
-export const Footer = () => {
+export const Footer = ({ visible }) => {
   const currentYear = new Date().getFullYear();
 
   return (
@@ -25,7 +25,7 @@ export const Footer = () => {
           <div>
             <h4 className="text-white font-sans font-bold mb-4 uppercase tracking-wider text-sm">Quick Links</h4>
             <ul className="space-y-2">
-              {['About', 'Events', 'Speakers', 'Team'].map((link) => (
+              {['About', 'Events', 'Speakers', 'Team'].filter((link) => visible[link.toLowerCase()]).map((link) => (
                 <li key={link}>
                   <button
                     onClick={() => document.getElementById(link.toLowerCase())?.scrollIntoView({ behavior: 'smooth' })}

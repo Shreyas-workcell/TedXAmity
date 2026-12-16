@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 
-export const Navbar = () => {
+export const Navbar = ({ visible }) => {
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
@@ -42,30 +42,30 @@ export const Navbar = () => {
           </button>
 
           <div className="hidden md:flex items-center space-x-8">
-            {['home', 'about', 'events', 'speakers', 'team'].map((item) => (
+            {['home', 'about', 'events', 'speakers', 'team'].filter((key) => key === 'home' || visible[key]).map((item) => (
               <button
                 key={item}
-                onClick={() => scrollToSection(item)}
+                onClick={() => scrollToSection(item === 'home' ? 'hero' : item)}
                 className="nav-link text-sm font-sans font-medium text-white/80 hover:text-white capitalize"
                 data-testid={`nav-${item}`}
               >
                 {item === 'home' ? 'Home' : item.charAt(0).toUpperCase() + item.slice(1)}
               </button>
             ))}
-            <a
+            {visible.recruitment && <a
               href="/recruitment"
               className="bg-yellow-500 hover:bg-yellow-600 px-6 py-2 rounded-full text-sm font-sans font-bold text-black transition-all duration-300 hover:scale-105"
               data-testid="nav-recruitment-btn"
             >
               Recruitment
-            </a>
-            <a
+            </a>}
+            {visible.registration && <a
               href="/register"
               className="bg-brand-red hover:bg-brand-ember px-6 py-2 rounded-full text-sm font-sans font-bold text-white transition-all duration-300 hover:scale-105"
               data-testid="nav-register-btn"
             >
               Register Now
-            </a>
+            </a>}
           </div>
         </div>
       </div>
