@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { TicketCard } from '@/components/TicketCard';
 import { BACKEND_URL } from '@/lib/api';
+import { useReservation } from '@/hooks/useReservation';
+import { ReservationStatus } from '@/components/ReservationStatus';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -35,8 +37,9 @@ const RegisterForm = () => {
   const navigate = useNavigate();
   const [event, setEvent] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [registrationResult, setRegistrationResult] = useState(null);
+  const flow = useReservation(eventId);
+  const submitting = flow.busy === 'submitting';
+  const registrationResult = flow.reservation?.state === 'CONFIRMED' ? flow.reservation.registration : null;
   const [submitError, setSubmitError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
 
@@ -52,7 +55,6 @@ const RegisterForm = () => {
     school: '',
     organization: '',
     selected_sessions: [],
-    payment_receipt_url: '',
   });
 
   const fetchEvent = useCallback(async () => {
@@ -133,10 +135,6 @@ const RegisterForm = () => {
       }
     }
 
-    if (event?.is_paid && !formData.payment_receipt_url.trim()) {
-      errors.payment_receipt_url = 'Payment receipt URL is required.';
-    }
-
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
   };
@@ -151,46 +149,26 @@ const RegisterForm = () => {
       return;
     }
 
-    setSubmitting(true);
-
-    try {
-      const payload = {
-        event_id: eventId,
-        participant_category: participantCategory,
-        name: formData.name.trim(),
-        email: formData.email.trim(),
-        contact_number: formData.contact_number.trim(),
-        selected_sessions: formData.selected_sessions,
-        payment_receipt_url: formData.payment_receipt_url.trim(),
-      };
-
-      if (participantCategory === 'amity') {
-        payload.enrollment_number = formData.enrollment_number.trim();
-        payload.dob = formData.dob.trim();
-        payload.course = formData.course.trim();
-        payload.school = formData.school.trim();
-      } else {
-        payload.organization = formData.organization.trim();
-      }
-
-      const response = await axios.post(`${BACKEND_URL}/api/register`, payload);
-
-      if (response.data?.status === 'success' && response.data?.uid) {
-        setRegistrationResult(response.data);
-      } else {
-        setSubmitError('Registration could not be confirmed. Please try again.');
-      }
-    } catch (error) {
-      console.error('Error submitting:', error);
-      setSubmitError(
-        error.response?.data?.detail || 'Registration failed. Please check your details and try again.'
-      );
-    } finally {
-      setSubmitting(false);
+    const payload = {
+      event_id: eventId,
+      participant_category: participantCategory,
+      name: formData.name.trim(),
+      email: formData.email.trim(),
+      contact_number: formData.contact_number.trim(),
+      selected_sessions: formData.selected_sessions,
+    };
+    if (participantCategory === 'amity') {
+      payload.enrollment_number = formData.enrollment_number.trim();
+      payload.dob = formData.dob.trim();
+      payload.course = formData.course.trim();
+      payload.school = formData.school.trim();
+    } else {
+      payload.organization = formData.organization.trim();
     }
+    await flow.submit(payload);
   };
 
-  if (loading) {
+  if (loading || flow.recovering) {
     return (
       <div className="min-h-screen bg-black flex items-center justify-center">
         <div className="flex items-center gap-3 text-white/60 font-sans">
@@ -290,6 +268,22 @@ const RegisterForm = () => {
               </Button>
             </div>
           </motion.div>
+        </div>
+      </div>
+    );
+  }
+
+  if (flow.reservation || flow.session?.id || submitting) {
+    return <ReservationStatus flow={flow} event={event} onBack={() => navigate('/register')} />;
+  }
+
+  if ((event.confirmed_seats ?? event.seats_filled) >= event.total_seats) {
+    return (
+      <div className="min-h-screen bg-black flex items-center justify-center px-6">
+        <div className="bg-[#0A0A0A] border border-white/15 rounded-2xl p-8 max-w-lg text-white space-y-4">
+          <h1 className="font-display text-3xl font-bold">Event sold out</h1>
+          <p className="text-white/70">All seats for {event.title} are confirmed. Check back for future events.</p>
+          <Button onClick={() => navigate('/register')} className="bg-brand-red text-white">Back to events</Button>
         </div>
       </div>
     );
@@ -656,44 +650,20 @@ const RegisterForm = () => {
                       </div>
                     </div>
 
-                    {event.upi_id && (
-                      <p className="text-white/70 font-sans text-sm bg-white/5 border border-white/10 rounded-lg px-4 py-2.5">
-                        UPI ID: <span className="text-white font-mono">{event.upi_id}</span>
-                      </p>
-                    )}
-
-                    <div>
-                      <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                        Payment Receipt URL <span className="text-brand-red">*</span>
-                      </label>
-                      <Input
-                        type="url"
-                        value={formData.payment_receipt_url}
-                        onChange={(e) =>
-                          handleFieldChange('payment_receipt_url', e.target.value)
-                        }
-                        className={inputBaseClass}
-                        placeholder="https://drive.google.com/..."
-                      />
-                      {fieldErrors.payment_receipt_url && (
-                        <p className="text-red-400 text-xs mt-1.5">
-                          {fieldErrors.payment_receipt_url}
-                        </p>
-                      )}
-                      <p className="text-white/45 text-xs mt-2 font-sans">
-                        Upload your payment receipt to Google Drive and paste the shareable link.
-                      </p>
-                    </div>
+                    <p className="text-white/70 text-sm leading-relaxed">
+                      Submit your details to request a seat. Payment opens only after a seat is reserved;
+                      your ticket is issued after secure payment verification.
+                    </p>
                   </motion.div>
                 )}
               </div>
             )}
 
             {/* Inline Submit Error */}
-            {submitError && (
+            {(submitError || flow.error) && (
               <div className="bg-red-500/10 border border-red-500/40 rounded-xl p-4 flex items-start gap-3 text-red-300 text-sm font-sans">
                 <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
-                <span>{submitError}</span>
+                <span role="alert">{submitError || flow.error}</span>
               </div>
             )}
 
@@ -706,10 +676,10 @@ const RegisterForm = () => {
                 {submitting ? (
                   <span className="inline-flex items-center gap-2">
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    Generating Your Pass...
+                    Securing Your Seat...
                   </span>
                 ) : (
-                  'Complete Registration'
+                  'Request a Seat'
                 )}
               </Button>
             </div>

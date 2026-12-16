@@ -100,17 +100,17 @@ const Register = () => {
                   {event.description}
                 </p>
 
-                {event.seats_filled >= event.total_seats ? (
+                {(event.confirmed_seats ?? event.seats_filled) >= event.total_seats ? (
                   <div className="bg-red-500/20 border border-red-500/50 rounded-xl p-4 text-center">
-                    <p className="text-red-400 font-bold">Registration Closed</p>
-                    <p className="text-red-400/70 text-sm mt-1">Event is full</p>
+                    <p className="text-red-400 font-bold">Event sold out</p>
+                    <p className="text-red-400/70 text-sm mt-1">All seats are confirmed</p>
                   </div>
                 ) : (
                   <Button
                     onClick={() => handleSelectEvent(event.id)}
                     className="w-full bg-brand-red hover:bg-brand-ember text-white font-bold py-4 text-lg group-hover:scale-105 transition-transform"
                   >
-                    Register Now
+                    {(event.occupied_seats ?? event.seats_filled) >= event.total_seats ? 'Join the Queue' : 'Register Now'}
                     <ArrowRight className="w-5 h-5 ml-2" />
                   </Button>
                 )}
