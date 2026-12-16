@@ -58,7 +58,7 @@ export default function CeremonyTab({ token }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="font-display text-2xl">Ceremony reveal</h2>
+          <h2 className="font-display text-2xl">Section Control</h2>
           <p className="mt-2 text-sm text-white/65">
             Home stays visible. Turn on ceremony mode to use the reveal plan below.
             Turning it off shows all sections and keeps your plan for later.

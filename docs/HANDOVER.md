@@ -21,6 +21,6 @@ The production frontend build passed. Local verification covered 61 backend API 
 
 ## Ceremony reveal controls
 
-Apply `backend/ceremony_migration.sql` to the deployment's database. In Admin → Ceremony, enable ceremony mode to start using the saved reveal plan. A fresh plan keeps Home visible and hides every configurable section. Reveal or hide sections individually, or schedule them using the timezone displayed on the admin page. Saving a new action replaces the previous schedule for that section. Public pages check for changes about every four seconds. Turning ceremony mode off shows all sections and preserves the plan.
+Apply `backend/ceremony_migration.sql` to the deployment's database. In Admin → Section Control, enable ceremony mode to start using the saved reveal plan. A fresh plan keeps Home visible and hides every configurable section. Reveal or hide sections individually, or schedule them using the timezone displayed on the admin page. Saving a new action replaces the previous schedule for that section. Public pages check for changes about every four seconds. Turning ceremony mode off shows all sections and preserves the plan.
 
 Resend delivery and the camera check-in test remain pending.

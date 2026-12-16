@@ -439,7 +439,7 @@ const AdminDashboard = () => {
                   : 'bg-white/5 text-white/60 hover:bg-white/10'
               }`}
             >
-              {tab.replace('-', ' ')}
+              {tab === 'ceremony' ? 'Section Control' : tab.replace('-', ' ')}
             </button>
           ))}
         </div>
