@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import GalleryTab from '@/components/admin/GalleryTab';
 import TeaserTab from '@/components/admin/TeaserTab';
+import ScannerTab from '@/components/admin/ScannerTab';
+import VolunteersTab from '@/components/admin/VolunteersTab';
 import { BACKEND_URL } from '@/lib/api';
 
 const isVideoAsset = (url = '') => /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
@@ -39,6 +41,10 @@ const AdminDashboard = () => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [loginRole, setLoginRole] = useState('admin');
+  const [user, setUser] = useState(null);
+  const [loginError, setLoginError] = useState('');
+  const [offlineSession, setOfflineSession] = useState(false);
   const [token, setToken] = useState(() => {
     const storedToken = localStorage.getItem('admin_token') || '';
     return isStoredTokenUsable(storedToken) ? storedToken : '';
@@ -59,13 +65,35 @@ const AdminDashboard = () => {
 
   const verifyToken = useCallback(async () => {
     try {
-      await axios.get(`${BACKEND_URL}/api/admin/verify`, {
+      const response = await axios.get(`${BACKEND_URL}/api/auth/session`, {
         headers: { Authorization: `Bearer ${token}` }
       });
+      setUser(response.data);
+      setOfflineSession(false);
       setIsAuthenticated(true);
+      if (response.data.role === 'volunteer') {
+        localStorage.setItem('scanner_profile', JSON.stringify(response.data));
+      } else {
+        localStorage.removeItem('scanner_profile');
+      }
     } catch (error) {
+      const cachedProfile = localStorage.getItem('scanner_profile');
+      const tokenPayload = parseJwtPayload(token);
+      if (!error.response && tokenPayload?.role === 'volunteer' && isStoredTokenUsable(token) && cachedProfile) {
+        try {
+          const parsedProfile = JSON.parse(cachedProfile);
+          setUser({ ...parsedProfile, offline: true });
+          setOfflineSession(true);
+          setIsAuthenticated(true);
+          return;
+        } catch (profileError) {
+          console.error('Could not read the cached volunteer profile:', profileError);
+        }
+      }
       localStorage.removeItem('admin_token');
+      localStorage.removeItem('scanner_profile');
       setToken('');
+      setUser(null);
       setIsAuthenticated(false);
     }
   }, [token]);
@@ -84,24 +112,52 @@ const AdminDashboard = () => {
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    setLoginError('');
     try {
-      const response = await axios.post(`${BACKEND_URL}/api/admin/login`, {
-        username,
-        password
-      });
+      const response = loginRole === 'admin'
+        ? await axios.post(`${BACKEND_URL}/api/admin/login`, { username, password })
+        : await axios.post(`${BACKEND_URL}/api/volunteers/login`, {
+          college_email: username,
+          password
+        });
       const newToken = response.data.access_token;
       setToken(newToken);
       localStorage.setItem('admin_token', newToken);
+      if (loginRole === 'volunteer') {
+        setUser({
+          ...response.data.user,
+          user: response.data.user.college_email,
+        });
+        localStorage.setItem('scanner_profile', JSON.stringify({
+          ...response.data.user,
+          user: response.data.user.college_email,
+        }));
+      } else {
+        setUser({ role: 'admin', name: username, user: username });
+        localStorage.removeItem('scanner_profile');
+      }
       setIsAuthenticated(true);
     } catch (error) {
-      alert('Invalid credentials');
+      setLoginError(error.response?.data?.detail || 'Login failed. Check your credentials and connection.');
     }
   };
 
   const handleLogout = () => {
     localStorage.removeItem('admin_token');
+    localStorage.removeItem('scanner_profile');
     setToken('');
+    setUser(null);
     setIsAuthenticated(false);
+    setOfflineSession(false);
+  };
+
+  const handleVolunteerPasswordChange = async (newPassword) => {
+    await axios.post(
+      `${BACKEND_URL}/api/volunteers/change-password`,
+      { new_password: newPassword },
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    await verifyToken();
   };
 
   const loadData = useCallback(async () => {
@@ -134,6 +190,12 @@ const AdminDashboard = () => {
       loadData();
     }
   }, [isAuthenticated, loadData]);
+
+  useEffect(() => {
+    if (user?.role === 'volunteer') {
+      setActiveTab('scanner');
+    }
+  }, [user?.role]);
 
   const handleSave = async (formData) => {
     try {
@@ -257,17 +319,40 @@ const AdminDashboard = () => {
             <span className="text-brand-red text-2xl">d</span>
             <span className="text-brand-red">X</span> Admin
           </h1>
-          <p className="text-white/60 text-center mb-8 font-sans">Login to manage your event</p>
+          <p className="text-white/60 text-center mb-6 font-sans">
+            {loginRole === 'admin' ? 'Login to manage your event' : 'Volunteer scanner login'}
+          </p>
+
+          <div className="grid grid-cols-2 gap-2 mb-6">
+            {['admin', 'volunteer'].map((role) => (
+              <button
+                type="button"
+                key={role}
+                onClick={() => {
+                  setLoginRole(role);
+                  setLoginError('');
+                }}
+                className={`rounded-lg py-2 text-sm capitalize ${
+                  loginRole === role ? 'bg-brand-red text-white' : 'bg-white/5 text-white/60'
+                }`}
+              >
+                {role}
+              </button>
+            ))}
+          </div>
           
           <form onSubmit={handleLogin} className="space-y-6">
             <div>
-              <label className="text-white/80 font-sans text-sm mb-2 block">Username</label>
+              <label className="text-white/80 font-sans text-sm mb-2 block">
+                {loginRole === 'admin' ? 'Username' : 'College email'}
+              </label>
               <Input
-                type="text"
+                type={loginRole === 'admin' ? 'text' : 'email'}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="bg-black border-white/20 text-white"
                 required
+                autoComplete={loginRole === 'admin' ? 'username' : 'email'}
               />
             </div>
             
@@ -279,8 +364,11 @@ const AdminDashboard = () => {
                 onChange={(e) => setPassword(e.target.value)}
                 className="bg-black border-white/20 text-white"
                 required
+                autoComplete="current-password"
               />
             </div>
+
+            {loginError && <p role="alert" className="text-red-400 text-sm">{loginError}</p>}
             
             <Button
               type="submit"
@@ -290,13 +378,29 @@ const AdminDashboard = () => {
             </Button>
           </form>
           
-          <p className="text-white/40 text-xs text-center mt-6 font-sans">
-            Default: admin / TEDxAdmin@2026
-          </p>
+          {loginRole === 'admin' && (
+            <p className="text-white/40 text-xs text-center mt-6 font-sans">
+              Default: admin / TEDxAdmin@2026
+            </p>
+          )}
         </div>
       </div>
     );
   }
+
+  if (user?.role === 'volunteer' && user.must_change_password) {
+    return (
+      <VolunteerPasswordChange
+        onSubmit={handleVolunteerPasswordChange}
+        onLogout={handleLogout}
+        offline={!navigator.onLine || offlineSession}
+      />
+    );
+  }
+
+  const allTabs = ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'volunteers', 'scanner'];
+  const visibleTabs = user?.role === 'volunteer' ? ['scanner'] : allTabs;
+  const activeDashboardTab = user?.role === 'volunteer' ? 'scanner' : activeTab;
 
   return (
     <div className="min-h-screen bg-black text-white">
@@ -308,6 +412,9 @@ const AdminDashboard = () => {
             <span className="text-brand-red text-lg">d</span>
             <span className="text-brand-red">X</span> Admin Dashboard
           </h1>
+          {user?.role === 'volunteer' && (
+            <span className="ml-4 mr-auto text-white/50 text-sm">{user.name}</span>
+          )}
           <Button
             onClick={handleLogout}
             variant="outline"
@@ -321,12 +428,12 @@ const AdminDashboard = () => {
 
       <div className="max-w-7xl mx-auto px-6 py-8">
         <div className="flex flex-wrap gap-2 mb-8 border-b border-white/10 pb-4">
-          {['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations'].map((tab) => (
+          {visibleTabs.map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
               className={`px-4 py-2 rounded-lg font-sans font-medium capitalize transition-colors text-sm ${
-                activeTab === tab
+                activeDashboardTab === tab
                   ? 'bg-brand-red text-white'
                   : 'bg-white/5 text-white/60 hover:bg-white/10'
               }`}
@@ -336,10 +443,12 @@ const AdminDashboard = () => {
           ))}
         </div>
 
-        {activeTab === 'gallery' && <GalleryTab token={token} />}        
-        {activeTab === 'teaser' && <TeaserTab token={token} />}
+        {activeDashboardTab === 'gallery' && <GalleryTab token={token} />}
+        {activeDashboardTab === 'teaser' && <TeaserTab token={token} />}
+        {activeDashboardTab === 'volunteers' && user?.role === 'admin' && <VolunteersTab token={token} />}
+        {activeDashboardTab === 'scanner' && <ScannerTab token={token} user={user || { role: 'admin', user: 'Admin' }} />}
 
-        {(activeTab === 'speakers' || activeTab === 'events' || activeTab === 'team' || activeTab === 'active-events') && (
+        {(activeDashboardTab === 'speakers' || activeDashboardTab === 'events' || activeDashboardTab === 'team' || activeDashboardTab === 'active-events') && (
           <div className="mb-6">
             <Button
               onClick={() => {
@@ -349,24 +458,24 @@ const AdminDashboard = () => {
               className="bg-brand-red hover:bg-brand-ember text-white"
             >
               <Plus className="w-4 h-4 mr-2" />
-              Add New {activeTab === 'active-events' ? 'Event' : activeTab.slice(0, -1)}
+              Add New {activeDashboardTab === 'active-events' ? 'Event' : activeDashboardTab.slice(0, -1)}
             </Button>
           </div>
         )}
 
-        {activeTab === 'speakers' && (
+        {activeDashboardTab === 'speakers' && (
           <SpeakersList speakers={speakers} onEdit={(item) => { setEditingItem(item); setShowModal(true); }} onDelete={handleDelete} />
         )}
-        {activeTab === 'events' && (
+        {activeDashboardTab === 'events' && (
           <EventsList events={events} onEdit={(item) => { setEditingItem(item); setShowModal(true); }} onDelete={handleDelete} onGallery={openGalleryModal} />
         )}
-        {activeTab === 'team' && (
+        {activeDashboardTab === 'team' && (
           <TeamList team={team} onEdit={(item) => { setEditingItem(item); setShowModal(true); }} onDelete={handleDelete} />
         )}
-        {activeTab === 'active-events' && (
+        {activeDashboardTab === 'active-events' && (
           <ActiveEventsList events={activeEvents} onEdit={(item) => { setEditingItem(item); setShowModal(true); }} onDelete={handleDelete} />
         )}
-        {activeTab === 'registrations' && (
+        {activeDashboardTab === 'registrations' && (
           <RegistrationsList registrations={registrations} onDelete={handleDelete} />
         )}
       </div>
@@ -375,7 +484,7 @@ const AdminDashboard = () => {
         show={showModal}
         onClose={() => { setShowModal(false); setEditingItem(null); }}
         onSave={handleSave}
-        type={activeTab}
+        type={activeDashboardTab}
         editingItem={editingItem}
         token={token}
       />
@@ -903,5 +1012,85 @@ const RegistrationsList = ({ registrations, onDelete }) => (
     )}
   </div>
 );
+
+const VolunteerPasswordChange = ({ onSubmit, onLogout, offline }) => {
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setError('');
+    if (newPassword !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    if (newPassword.length < 12) {
+      setError('Use a password with at least 12 characters.');
+      return;
+    }
+    if (offline) {
+      setError('Connect to the internet to change your temporary password.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSubmit(newPassword);
+    } catch (submitError) {
+      setError(submitError.response?.data?.detail || 'Could not change the password.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-black flex items-center justify-center px-6">
+      <div className="max-w-md w-full bg-[#0A0A0A] border border-white/10 rounded-2xl p-8">
+        <h1 className="text-2xl font-bold text-white mb-2">Set your volunteer password</h1>
+        <p className="text-white/55 text-sm mb-6">
+          Change the temporary password before using the scanner.
+        </p>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <label className="block text-white/70 text-sm">
+            New password
+            <Input
+              type="password"
+              value={newPassword}
+              onChange={(event) => setNewPassword(event.target.value)}
+              minLength={12}
+              maxLength={72}
+              required
+              autoComplete="new-password"
+              className="mt-2 bg-black border-white/20 text-white"
+            />
+          </label>
+          <label className="block text-white/70 text-sm">
+            Confirm new password
+            <Input
+              type="password"
+              value={confirmPassword}
+              onChange={(event) => setConfirmPassword(event.target.value)}
+              minLength={12}
+              maxLength={72}
+              required
+              autoComplete="new-password"
+              className="mt-2 bg-black border-white/20 text-white"
+            />
+          </label>
+          {error && <p role="alert" className="text-red-400 text-sm">{error}</p>}
+          <Button type="submit" disabled={saving || offline} className="w-full bg-brand-red hover:bg-brand-ember">
+            {saving ? 'Saving…' : 'Save new password'}
+          </Button>
+        </form>
+        {offline && <p className="text-amber-400 text-xs mt-4">Online access is required for first-time password setup.</p>}
+        <button type="button" onClick={onLogout} className="w-full mt-4 text-white/50 text-sm hover:text-white">
+          Log out
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export default AdminDashboard;

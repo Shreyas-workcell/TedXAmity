@@ -1,8 +1,9 @@
 {
-  "short_name": "TEDx AUB",
-  "name": "TEDxAmityUniversityBengaluru",
+  "short_name": "TEDx Scanner",
+  "name": "TEDx AUB Volunteer Scanner",
   "icons": [],
-  "start_url": ".",
+  "start_url": "/admin",
+  "scope": "/",
   "display": "standalone",
   "theme_color": "#000000",
   "background_color": "#000000"
