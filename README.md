@@ -102,6 +102,19 @@ Navigate to `/admin` and use:
 - Delete individual images
 - Users can view galleries by clicking events on main site
 
+## Offline Volunteer Scanner
+
+The admin dashboard includes a volunteer roster and an event-specific QR scanner. Volunteers sign in with their college email and a temporary password assigned by an admin. They must change that password before scanning and only receive the Scanner tab.
+
+1. Configure the root `.env` with the Supabase project URL (without `/rest/v1/`) and the backend-only service role key.
+2. Apply `backend/offline_scanner_migration.sql` to the local/development Supabase project before using volunteer or check-in endpoints. Do not apply it to the college production project without approval.
+3. Sign in as admin, open the Volunteers tab, and add each volunteer's name, phone, college email, enrollment/SEN number, and temporary password.
+4. While online, each volunteer signs in, changes the temporary password, selects an active event, and refreshes the confirmed attendee roster before the venue loses connectivity.
+5. The scanner stores scans in browser IndexedDB first. It syncs automatically when connectivity returns, on reopening the scanner, or by using the manual Sync button. The admin Scanner tab shows who checked each attendee in.
+6. Admins can select an event in the Scanner tab and download its check-in history as an Excel workbook, including attendee and volunteer attribution details.
+
+The service worker is registered in production builds. Camera access requires HTTPS or localhost. Keep Supabase service role credentials on the backend; never place them in frontend environment variables.
+
 ## Custom Cursor Feature
 
 The website features a custom animated flame cursor that:
