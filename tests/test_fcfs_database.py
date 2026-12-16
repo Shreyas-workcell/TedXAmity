@@ -23,8 +23,22 @@ def schema():
     if not DSN:
         return
     sql("DO $$ BEGIN CREATE ROLE anon; EXCEPTION WHEN duplicate_object THEN NULL; END $$; DO $$ BEGIN CREATE ROLE authenticated; EXCEPTION WHEN duplicate_object THEN NULL; END $$; DO $$ BEGIN CREATE ROLE service_role; EXCEPTION WHEN duplicate_object THEN NULL; END $$; CREATE SCHEMA auth; CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;")
-    for name in ('supabase_updates.sql', 'supabase_registration_migration.sql', 'fcfs_reservations_migration.sql'):
+    for name in ('supabase_updates.sql', 'supabase_registration_migration.sql'):
         sql((ROOT / 'backend' / name).read_text())
+    event('legacy-duplicates', 5, False)
+    sql("""INSERT INTO registrations(id,event_id,name,email,contact_number)
+           VALUES ('legacy-1','legacy-duplicates','One','legacy@example.com','1234567890'),
+                  ('legacy-2','legacy-duplicates','Two','LEGACY@example.com','1234567890')""")
+    sql((ROOT / 'backend' / 'fcfs_reservations_migration.sql').read_text())
+
+
+def test_legacy_duplicates_remain_editable():
+    assert sql("UPDATE registrations SET status='confirmed' WHERE id='legacy-1' RETURNING status") == 'confirmed'
+    assert sql("UPDATE registrations SET email=email WHERE id='legacy-1' RETURNING id") == 'legacy-1'
+    with pytest.raises(RuntimeError, match='duplicate_registration'):
+        sql("""INSERT INTO registrations(id,event_id,name,email,contact_number)
+               VALUES ('legacy-3','legacy-duplicates','Three','legacy@example.com','1234567890')""")
+
 
 
 def join(event, number):

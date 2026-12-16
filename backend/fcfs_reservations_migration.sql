@@ -81,6 +81,11 @@ CREATE TRIGGER queue_capacity_reservation AFTER INSERT OR UPDATE ON public.seat_
 CREATE FUNCTION public.queue_guard_registration() RETURNS trigger
 LANGUAGE plpgsql SET search_path=public,pg_temp AS $$
 BEGIN
+  -- Existing duplicate rows must remain editable for check-in and other updates.
+  IF TG_OP='UPDATE' AND NEW.event_id IS NOT DISTINCT FROM OLD.event_id
+      AND lower(NEW.email) IS NOT DISTINCT FROM lower(OLD.email) THEN
+    RETURN NEW;
+  END IF;
   PERFORM 1 FROM active_events WHERE id=NEW.event_id FOR UPDATE;
   IF EXISTS (SELECT 1 FROM registrations WHERE event_id=NEW.event_id
       AND lower(email)=lower(NEW.email) AND id<>NEW.id) THEN
@@ -88,7 +93,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER queue_registration_identity BEFORE INSERT OR UPDATE ON public.registrations
+CREATE TRIGGER queue_registration_identity BEFORE INSERT OR UPDATE OF event_id, email ON public.registrations
   FOR EACH ROW EXECUTE FUNCTION public.queue_guard_registration();
 
 CREATE FUNCTION public.queue_guard_transition() RETURNS trigger
