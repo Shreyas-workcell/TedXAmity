@@ -1,4 +1,6 @@
 """Persistent reservations and Stripe Checkout; no process-local allocation locks."""
+from backend.demo_ticket_email import send_demo_ticket
+
 import base64
 import hashlib
 import io
@@ -112,7 +114,9 @@ def make_router(db):
                 image.save(output, format='PNG')
                 allowed = ('id', 'uid', 'name', 'email', 'participant_category', 'payable_amount', 'created_at', 'event_id')
                 result['registration'] = {k: reg.get(k) for k in allowed}
-                result['registration']['qr_ticket_url'] = 'data:image/png;base64,' + base64.b64encode(output.getvalue()).decode()
+                qr_base64 = base64.b64encode(output.getvalue()).decode()
+                result['registration']['qr_ticket_url'] = 'data:image/png;base64,' + qr_base64
+                send_demo_ticket(db, reg, qr_base64)
         return result
 
     def create_session(row):
