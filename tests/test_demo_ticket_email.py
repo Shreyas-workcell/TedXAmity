@@ -32,5 +32,6 @@ def test_demo_ticket_uses_only_configured_inbox_and_keeps_scanner_qr(monkeypatch
     payload = json.loads(request.data)
     assert payload['to'] == ['inbox@example.com']
     assert payload['attachments'] == [{'filename': 'TEDX-FIXTURE-qr.png', 'content': qr}]
+    assert request.get_header('User-agent') == 'TedX-Amity-Demo/1.0'
     assert request.get_header('Idempotency-key') == 'tedx-demo-ticket/demo-registration'
     database.table.assert_called_once_with('registrations')
