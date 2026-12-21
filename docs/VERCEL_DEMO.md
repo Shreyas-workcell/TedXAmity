@@ -2,7 +2,7 @@
 
 ## Deployment status
 
-The account UI was verified as **Hobby**. The user selected a shared demo password and deferred paid checkout. This guide is preparation, not proof of a live deployment. The Vercel account, billing plan, project settings, isolated Supabase database, payment sandbox credentials, and faculty access must be verified in the actual account before publishing. Do not point the demo at production data or payment keys.
+The account UI was verified as **Hobby**. The user selected a shared demo password and deferred paid checkout. This guide describes the original isolated faculty demo setup. On 21 December 2026 the project owner authorized connecting the stable private deployment to the real `TedX_Amity` Supabase database. See [the handover](HANDOVER.md) for current migration and deployment status. Keep payment credentials unset and use the isolated database for synthetic write tests.
 
 ## Repository compatibility
 
@@ -104,6 +104,6 @@ After review, revoke faculty access and the demo automation bypass secret, disab
 
 `POST /api/register` accepts the existing participant fields plus `X-Reservation-Token` and `Idempotency-Key`. Status/recovery/cancel routes are documented in `backend/reservations.py`. Stripe Checkout uses `POST /api/reservations/{id}/payment`, signed notifications use `POST /api/payments/stripe/webhook`, and authenticated cleanup is `GET /api/internal/reconcile`. Configure GitHub secrets `DEMO_RECONCILE_URL` and `CRON_SECRET` for the included five-minute best-effort cleanup workflow. The webhook and cleanup routes are exempt from shared-password auth but independently verify signatures/Bearer credentials.
 
-For the currently requested demo, leave `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` unset and seed free events. Paid checkout fails closed with HTTP 503; it never issues a charge or falsely confirms payment. Use `backend/.env.example` for the authoritative server-variable list. Apply the SQL migrations only to the separate demo project.
+For the currently requested demo, leave `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` unset and seed free events. Paid checkout fails closed with HTTP 503; it never issues a charge or falsely confirms payment. Use `backend/.env.example` for the authoritative server-variable list. The queue and ceremony migrations are already applied to `TedX_Amity`; see the handover. For other environments, apply the migrations before deployment.
 
 Apply `backend/demo_seed.sql` only to the isolated database. It creates a free event for ticket confirmation and a one-seat reservation event for queue/expiry demonstration. The latter cannot complete checkout until Stripe test access is configured. Open it in separate browsers with different synthetic emails: one receives a 60-second hold and the other waits, then automatically advances after the unused hold expires.
