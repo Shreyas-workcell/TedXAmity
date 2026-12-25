@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { TicketCard } from '@/components/TicketCard';
 import { PassIncludes } from '@/components/PassIncludes';
+import { WaitingOverlay } from '@/components/WaitingOverlay';
+import { getEventConfig } from '@/lib/eventConfig';
 import { BACKEND_URL } from '@/lib/api';
 import { useReservation } from '@/hooks/useReservation';
 import { ReservationStatus } from '@/components/ReservationStatus';
@@ -48,6 +50,7 @@ const RegisterForm = () => {
 
   const [submitError, setSubmitError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
+  const [showOverlayError, setShowOverlayError] = useState(false);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -219,6 +222,7 @@ const RegisterForm = () => {
       payload.organization = formData.organization.trim();
     }
 
+    setShowOverlayError(true);
     await flow.submit(payload);
   };
 
@@ -251,6 +255,14 @@ const RegisterForm = () => {
   }
 
   // Confirmed registration ticket view
+  const eventConfig = getEventConfig(event);
+  const fieldCfg = eventConfig.form.fields;
+  const registrationClosedByConfig =
+    !eventConfig.registration_open ||
+    (eventConfig.registration_opens &&
+      !Number.isNaN(Date.parse(eventConfig.registration_opens)) &&
+      Date.now() < Date.parse(eventConfig.registration_opens));
+
   if (registrationResult) {
     return (
       <div className="min-h-screen bg-black py-16 px-4 sm:px-6">
@@ -276,7 +288,7 @@ const RegisterForm = () => {
                 <span className="text-white font-semibold">
                   {event.title} — {event.theme}
                 </span>
-                . Save your unique registration pass below for event-day check-in.
+                . {eventConfig.waiting_screen.success_message}
               </p>
             </div>
 
@@ -341,14 +353,45 @@ const RegisterForm = () => {
     );
   }
 
+  // Immediate animated waiting overlay while submitting (or displaying retryable submit error)
+  if (submitting) {
+    return (
+      <WaitingOverlay
+        show
+        message={eventConfig.waiting_screen.message}
+        theme={eventConfig.waiting_screen.theme}
+      />
+    );
+  }
+
   // Active reservation / Stripe return status view
-  if (flow.reservation || flow.session?.id || submitting) {
+  if (flow.reservation || flow.session?.id) {
     return (
       <ReservationStatus
         flow={flow}
         event={event}
         onBack={handleBackFromSelection}
       />
+    );
+  }
+
+  // Registration closed via Admin Event Config
+  if (registrationClosedByConfig) {
+    return (
+      <div className="min-h-screen bg-black flex items-center justify-center px-6">
+        <div className="bg-[#0A0A0A] border border-white/15 rounded-2xl p-8 max-w-lg text-white space-y-4 text-center">
+          <h1 className="font-display text-3xl font-bold">Registration Closed</h1>
+          <p className="text-white/70 font-sans">
+            Registration for {event.title} is currently closed. Please check back later for updates.
+          </p>
+          <Button
+            onClick={handleBackFromSelection}
+            className="bg-brand-red hover:bg-brand-ember text-white"
+          >
+            Back to Events
+          </Button>
+        </div>
+      </div>
     );
   }
 
@@ -529,7 +572,27 @@ const RegisterForm = () => {
           </div>
 
           {/* What Your Pass Includes */}
-          <PassIncludes />
+          <PassIncludes benefits={eventConfig.benefits} />
+        </div>
+      </div>
+    );
+  }
+
+  // Category disabled via Admin Event Config
+  if (!eventConfig.categories[normalizedCategory]?.enabled) {
+    return (
+      <div className="min-h-screen bg-black flex items-center justify-center px-6">
+        <div className="bg-[#0A0A0A] border border-white/15 rounded-2xl p-8 max-w-lg text-white space-y-4 text-center">
+          <h1 className="font-display text-3xl font-bold">Category Unavailable</h1>
+          <p className="text-white/70 font-sans">
+            {normalizedCategory === 'amity' ? 'Amity Student' : 'Non-Amity Student'} registration is currently closed for {event.title}.
+          </p>
+          <Button
+            onClick={handleBackFromForm}
+            className="bg-brand-red hover:bg-brand-ember text-white"
+          >
+            Choose Another Category
+          </Button>
         </div>
       </div>
     );
@@ -537,6 +600,7 @@ const RegisterForm = () => {
 
   // STEP 2: Dedicated Registration Form (/register/:eventId/amity or /register/:eventId/external)
   const isAmity = normalizedCategory === 'amity';
+  const showAmityDob = isAmity ? fieldCfg.dob_amity.enabled : true;
   const activeFeeDisplay = isAmity ? amityFeeDisplay : externalFeeDisplay;
   const inputBaseClass =
     'bg-black/80 border-white/15 text-white placeholder:text-white/30 focus:border-brand-red focus-visible:ring-brand-red/30 h-11 rounded-lg transition-colors';
@@ -624,7 +688,7 @@ const RegisterForm = () => {
               {/* Full Name */}
               <div>
                 <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                  Full Name <span className="text-brand-red">*</span>
+                  {fieldCfg.name.label} <span className="text-brand-red">*</span>
                 </label>
                 <Input
                   type="text"
@@ -642,7 +706,7 @@ const RegisterForm = () => {
               {/* Email */}
               <div>
                 <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                  Email Address <span className="text-brand-red">*</span>
+                  {fieldCfg.email.label} <span className="text-brand-red">*</span>
                 </label>
                 <Input
                   type="email"
@@ -660,7 +724,7 @@ const RegisterForm = () => {
               {/* Mobile Number */}
               <div>
                 <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                  Mobile Number <span className="text-brand-red">*</span>
+                  {fieldCfg.contact_number.label} <span className="text-brand-red">*</span>
                 </label>
                 <Input
                   type="tel"
@@ -680,7 +744,7 @@ const RegisterForm = () => {
               {/* Aadhaar Number (Mandatory 12 digits, no upload) */}
               <div>
                 <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                  Aadhaar Number (12 digits) <span className="text-brand-red">*</span>
+                  {fieldCfg.aadhaar_number.label} <span className="text-brand-red">*</span>
                 </label>
                 <Input
                   type="text"
@@ -703,33 +767,35 @@ const RegisterForm = () => {
                 )}
               </div>
 
-              {/* Date of Birth (Mandatory for Non-Amity, Optional for Amity) */}
-              <div>
-                <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                  Date of Birth{' '}
-                  {isAmity ? (
-                    <span className="text-white/40 text-xs font-normal">(optional)</span>
-                  ) : (
-                    <span className="text-brand-red">*</span>
+              {/* Date of Birth (Mandatory for Non-Amity, Configurable Optional for Amity) */}
+              {showAmityDob && (
+                <div>
+                  <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
+                    {isAmity ? fieldCfg.dob_amity.label : fieldCfg.dob_external.label}{' '}
+                    {isAmity ? (
+                      <span className="text-white/40 text-xs font-normal">(optional)</span>
+                    ) : (
+                      <span className="text-brand-red">*</span>
+                    )}
+                  </label>
+                  <Input
+                    type="date"
+                    value={formData.dob}
+                    onChange={(e) => handleFieldChange('dob', e.target.value)}
+                    className={inputBaseClass}
+                  />
+                  {fieldErrors.dob && (
+                    <p className="text-red-400 text-xs mt-1.5" role="alert">{fieldErrors.dob}</p>
                   )}
-                </label>
-                <Input
-                  type="date"
-                  value={formData.dob}
-                  onChange={(e) => handleFieldChange('dob', e.target.value)}
-                  className={inputBaseClass}
-                />
-                {fieldErrors.dob && (
-                  <p className="text-red-400 text-xs mt-1.5" role="alert">{fieldErrors.dob}</p>
-                )}
-              </div>
+                </div>
+              )}
 
               {isAmity ? (
                 <>
                   {/* Enrollment Number */}
                   <div>
                     <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Enrollment Number <span className="text-brand-red">*</span>
+                      {fieldCfg.enrollment_number.label} <span className="text-brand-red">*</span>
                     </label>
                     <Input
                       type="text"
@@ -748,7 +814,7 @@ const RegisterForm = () => {
                   {/* Course */}
                   <div>
                     <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Course <span className="text-brand-red">*</span>
+                      {fieldCfg.course.label} <span className="text-brand-red">*</span>
                     </label>
                     <Input
                       type="text"
@@ -765,7 +831,7 @@ const RegisterForm = () => {
                   {/* School */}
                   <div>
                     <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      School <span className="text-brand-red">*</span>
+                      {fieldCfg.school.label} <span className="text-brand-red">*</span>
                     </label>
                     <Input
                       type="text"
@@ -783,7 +849,7 @@ const RegisterForm = () => {
                 /* Institution / Organization */
                 <div>
                   <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                    Institution / Organization <span className="text-brand-red">*</span>
+                    {fieldCfg.organization.label} <span className="text-brand-red">*</span>
                   </label>
                   <Input
                     type="text"
@@ -803,7 +869,7 @@ const RegisterForm = () => {
 
             {/* Pass Benefits Summary before Payment */}
             <div className="pt-2">
-              <PassIncludes compact />
+              <PassIncludes compact benefits={eventConfig.benefits} />
             </div>
 
             {/* Payment Summary */}
@@ -853,7 +919,7 @@ const RegisterForm = () => {
                 {submitting ? (
                   <span className="inline-flex items-center gap-2">
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    Securing Your Seat...
+                    {eventConfig.waiting_screen.message}
                   </span>
                 ) : event.is_paid ? (
                   `Continue to Payment • ${activeFeeDisplay}`
@@ -865,6 +931,19 @@ const RegisterForm = () => {
           </form>
         </motion.div>
       </div>
+
+      <WaitingOverlay
+        show={showOverlayError && Boolean(flow.error) && !submitting}
+        message={eventConfig.waiting_screen.message}
+        theme={eventConfig.waiting_screen.theme}
+        error={flow.error}
+        onRetry={() => {
+          setShowOverlayError(false);
+          const synthetic = { preventDefault: () => {} };
+          handleSubmit(synthetic);
+        }}
+        onDismiss={() => setShowOverlayError(false)}
+      />
     </div>
   );
 };

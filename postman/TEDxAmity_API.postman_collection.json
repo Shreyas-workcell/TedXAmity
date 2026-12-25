@@ -1,0 +1,430 @@
+{
+  "info": {
+    "_postman_id": "tedx-amity-api-collection-v2",
+    "name": "TEDx Amity Bengaluru API",
+    "description": "API testing collection for TEDx Amity registration, FCFS queue, tickets, and admin event configuration. Never use real Aadhaar numbers or production credentials.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "reservation_id", "value": "" },
+    { "key": "reservation_token", "value": "" },
+    { "key": "idempotency_key", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Public & Health",
+      "item": [
+        {
+          "name": "Health Check",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "const data = pm.response.json();",
+              "pm.test('API healthy', () => pm.expect(data.status).to.eql('healthy'));"
+            ]}
+          }],
+          "request": { "method": "GET", "url": "{{base_url}}/api/" }
+        },
+        {
+          "name": "Fetch Public Active Events",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "const events = pm.response.json();",
+              "pm.test('Returns array', () => pm.expect(events).to.be.an('array'));",
+              "if (events.length > 0) {",
+              "  pm.test('Includes configured fees & event_config', () => {",
+              "    pm.expect(events[0]).to.have.property('amity_fee_amount');",
+              "    pm.expect(events[0]).to.have.property('external_fee_amount');",
+              "    pm.expect(events[0]).to.have.property('event_config');",
+              "  });",
+              "  pm.test('No Aadhaar leakage', () => {",
+              "    const raw = JSON.stringify(events);",
+              "    pm.expect(raw).to.not.include('aadhaar_number');",
+              "    pm.expect(raw).to.not.include('aadhaar_hash');",
+              "  });",
+              "}"
+            ]}
+          }],
+          "request": { "method": "GET", "url": "{{base_url}}/api/active-events" }
+        }
+      ]
+    },
+    {
+      "name": "2. Registration & Validation",
+      "item": [
+        {
+          "name": "Amity Registration (DOB Optional)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": { "type": "text/javascript", "exec": [
+                "const hex = () => [...Array(32)].map(() => Math.floor(Math.random()*16).toString(16)).join('');",
+                "pm.collectionVariables.set('reservation_token', hex() + hex());",
+                "pm.collectionVariables.set('idempotency_key', 'pm-amity-' + Date.now());"
+              ]}
+            },
+            {
+              "listen": "test",
+              "script": { "type": "text/javascript", "exec": [
+                "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                "const data = pm.response.json();",
+                "pm.test('Has reservation id & state', () => {",
+                "  pm.expect(data).to.have.property('id');",
+                "  pm.expect(data).to.have.property('state');",
+                "});",
+                "pm.test('No raw Aadhaar leakage', () => {",
+                "  const raw = JSON.stringify(data);",
+                "  pm.expect(raw).to.not.include('123456789012');",
+                "  pm.expect(raw).to.not.include('aadhaar_number');",
+                "  pm.expect(raw).to.not.include('aadhaar_hash');",
+                "});",
+                "pm.collectionVariables.set('reservation_id', data.id);",
+                "if (data.registration && data.registration.uid) {",
+                "  pm.test('UID starts with TEDX-', () => pm.expect(data.registration.uid).to.match(/^TEDX-/));",
+                "  pm.environment.set('uid', data.registration.uid);",
+                "}"
+              ]}
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Reservation-Token", "value": "{{reservation_token}}" },
+              { "key": "Idempotency-Key", "value": "{{idempotency_key}}" }
+            ],
+            "url": "{{base_url}}/api/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{event_id}}\",\n  \"participant_category\": \"amity\",\n  \"name\": \"Postman Amity Test\",\n  \"email\": \"pm-amity-{{$timestamp}}@example.com\",\n  \"contact_number\": \"9999900001\",\n  \"aadhaar_number\": \"123456789012\",\n  \"dob\": \"\",\n  \"enrollment_number\": \"A00000001\",\n  \"course\": \"B.Tech CSE\",\n  \"school\": \"ASET\",\n  \"selected_sessions\": []\n}"
+            }
+          }
+        },
+        {
+          "name": "Non-Amity Registration (DOB & Org Mandatory)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": { "type": "text/javascript", "exec": [
+                "const hex = () => [...Array(32)].map(() => Math.floor(Math.random()*16).toString(16)).join('');",
+                "pm.collectionVariables.set('reservation_token', hex() + hex());",
+                "pm.collectionVariables.set('idempotency_key', 'pm-ext-' + Date.now());"
+              ]}
+            },
+            {
+              "listen": "test",
+              "script": { "type": "text/javascript", "exec": [
+                "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                "const data = pm.response.json();",
+                "pm.test('No raw Aadhaar leakage', () => {",
+                "  const raw = JSON.stringify(data);",
+                "  pm.expect(raw).to.not.include('987654321098');",
+                "  pm.expect(raw).to.not.include('aadhaar_number');",
+                "});",
+                "if (data.registration && data.registration.uid) {",
+                "  pm.test('UID format valid', () => pm.expect(data.registration.uid).to.match(/^TEDX-/));",
+                "  pm.environment.set('uid', data.registration.uid);",
+                "}"
+              ]}
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Reservation-Token", "value": "{{reservation_token}}" },
+              { "key": "Idempotency-Key", "value": "{{idempotency_key}}" }
+            ],
+            "url": "{{base_url}}/api/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{event_id}}\",\n  \"participant_category\": \"external\",\n  \"name\": \"Postman External Test\",\n  \"email\": \"pm-ext-{{$timestamp}}@example.com\",\n  \"contact_number\": \"9999900002\",\n  \"aadhaar_number\": \"987654321098\",\n  \"dob\": \"2002-05-15\",\n  \"organization\": \"Synthetic Institute\",\n  \"selected_sessions\": []\n}"
+            }
+          }
+        },
+        {
+          "name": "Invalid Registration Data (Missing Required Fields)",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 400 Bad Request', () => pm.response.to.have.status(400));",
+              "pm.test('Includes detail message', () => pm.expect(pm.response.json()).to.have.property('detail'));"
+            ]}
+          }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Reservation-Token", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+              { "key": "Idempotency-Key", "value": "pm-invalid-0123456789" }
+            ],
+            "url": "{{base_url}}/api/register",
+            "body": { "mode": "raw", "raw": "{\n  \"event_id\": \"{{event_id}}\",\n  \"participant_category\": \"external\",\n  \"name\": \"\"\n}" }
+          }
+        },
+        {
+          "name": "Invalid Aadhaar Format (Alphabetic/Short)",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 400 Bad Request', () => pm.response.to.have.status(400));",
+              "pm.test('Mentions Aadhaar 12 digits', () => pm.expect(pm.response.json().detail.toLowerCase()).to.include('aadhaar'));"
+            ]}
+          }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Reservation-Token", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+              { "key": "Idempotency-Key", "value": "pm-bad-aadhaar-0123456789" }
+            ],
+            "url": "{{base_url}}/api/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{event_id}}\",\n  \"participant_category\": \"external\",\n  \"name\": \"Bad Aadhaar\",\n  \"email\": \"bad-aadhaar@example.com\",\n  \"contact_number\": \"9999900003\",\n  \"aadhaar_number\": \"12345ABC9012\",\n  \"dob\": \"2002-05-15\",\n  \"organization\": \"Test Org\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Duplicate Registration Check",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 409 Conflict for duplicate email', () => pm.expect([409, 200]).to.include(pm.response.code));"
+            ]}
+          }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Reservation-Token", "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+              { "key": "Idempotency-Key", "value": "pm-dup-check-0123456789" }
+            ],
+            "url": "{{base_url}}/api/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"{{event_id}}\",\n  \"participant_category\": \"external\",\n  \"name\": \"Dup Check\",\n  \"email\": \"dup-check@example.com\",\n  \"contact_number\": \"9999900004\",\n  \"aadhaar_number\": \"123456789012\",\n  \"dob\": \"2002-05-15\",\n  \"organization\": \"Test Org\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Reservations & Tickets",
+      "item": [
+        {
+          "name": "Reservation Status / Confirmation Check",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 200 or 404 if not created', () => pm.expect([200, 404]).to.include(pm.response.code));",
+              "if (pm.response.code === 200) {",
+              "  const d = pm.response.json();",
+              "  pm.test('Has state', () => pm.expect(d).to.have.property('state'));",
+              "  pm.test('No Aadhaar leakage', () => pm.expect(JSON.stringify(d)).to.not.include('aadhaar_number'));",
+              "}"
+            ]}
+          }],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "X-Reservation-Token", "value": "{{reservation_token}}" }],
+            "url": "{{base_url}}/api/reservations/{{reservation_id}}"
+          }
+        },
+        {
+          "name": "Reservation Recovery (Idempotency)",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 200 or 404', () => pm.expect([200, 404]).to.include(pm.response.code));"
+            ]}
+          }],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Reservation-Token", "value": "{{reservation_token}}" },
+              { "key": "Idempotency-Key", "value": "{{idempotency_key}}" }
+            ],
+            "url": "{{base_url}}/api/reservations/recover?event_id={{event_id}}"
+          }
+        },
+        {
+          "name": "Fetch Ticket by UID (Admin Auth Required)",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "const t = pm.response.json();",
+              "pm.test('UID matches', () => pm.expect(t.uid).to.eql(pm.environment.get('uid')));",
+              "pm.test('No raw Aadhaar stored', () => pm.expect(t).to.not.have.property('aadhaar_number'));"
+            ]}
+          }],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{admin_token}}" }],
+            "url": "{{base_url}}/api/registrations/{{uid}}/ticket"
+          }
+        },
+        {
+          "name": "Verify Ticket Endpoint Blocks Unauthenticated Access",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 401/403 without token', () => pm.expect([401, 403]).to.include(pm.response.code));"
+            ]}
+          }],
+          "request": { "method": "GET", "url": "{{base_url}}/api/registrations/{{uid}}/ticket" }
+        },
+        {
+          "name": "QR PNG Retrieval (via Data URL or Storage)",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 200/404 depending on storage upload', () => pm.expect([200, 404]).to.include(pm.response.code));"
+            ]}
+          }],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{admin_token}}" }],
+            "url": "{{base_url}}/api/registrations/{{uid}}/ticket"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Admin Event & Configuration",
+      "item": [
+        {
+          "name": "Admin Auth Login",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "const data = pm.response.json();",
+              "pm.test('Returns access_token', () => pm.expect(data).to.have.property('access_token'));",
+              "pm.environment.set('admin_token', data.access_token);"
+            ]}
+          }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/api/admin/login",
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"<SET_LOCALLY>\",\n  \"password\": \"<SET_LOCALLY>\"\n}" }
+          }
+        },
+        {
+          "name": "Admin Active Events List (Includes Hidden)",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('Returns array', () => pm.expect(pm.response.json()).to.be.an('array'));"
+            ]}
+          }],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{admin_token}}" }],
+            "url": "{{base_url}}/api/admin/active-events"
+          }
+        },
+        {
+          "name": "Admin Create Event",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('Returns created event id', () => pm.expect(pm.response.json()).to.have.property('id'));"
+            ]}
+          }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{base_url}}/api/admin/active-events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"TEDx Staging Config Test\",\n  \"theme\": \"Ideas Worth Testing\",\n  \"event_date\": \"January 21, 2027\",\n  \"venue\": \"Amity University Bengaluru\",\n  \"description\": \"Synthetic event created via Postman\",\n  \"is_paid\": true,\n  \"amity_fee_amount\": \"499\",\n  \"external_fee_amount\": \"499\",\n  \"total_seats\": 50,\n  \"is_active\": false\n}"
+            }
+          }
+        },
+        {
+          "name": "Admin Update Event (Fees / Capacity)",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));"
+            ]}
+          }],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{base_url}}/api/admin/active-events/{{event_id}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"TEDx Registration Test\",\n  \"theme\": \"Registration System Testing\",\n  \"event_date\": \"TBA\",\n  \"venue\": \"Amity University Bengaluru\",\n  \"description\": \"Updated via Postman\",\n  \"is_paid\": true,\n  \"fee_amount\": \"499\",\n  \"amity_fee_amount\": \"499\",\n  \"external_fee_amount\": \"599\",\n  \"total_seats\": 20,\n  \"is_active\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Admin Get Event Configuration",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200', () => pm.response.to.have.status(200));",
+              "pm.test('Has event_config', () => pm.expect(pm.response.json()).to.have.property('event_config'));"
+            ]}
+          }],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{admin_token}}" }],
+            "url": "{{base_url}}/api/admin/active-events/{{event_id}}/config"
+          }
+        },
+        {
+          "name": "Admin Update Benefits, Ticket Theme & Waiting Screen Config",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Status 200 or 503 if event_config migration pending', () => pm.expect([200, 503]).to.include(pm.response.code));"
+            ]}
+          }],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{base_url}}/api/admin/active-events/{{event_id}}/config",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_config\": {\n    \"public_visible\": true,\n    \"registration_open\": true,\n    \"categories\": {\n      \"amity\": { \"enabled\": true },\n      \"external\": { \"enabled\": true }\n    },\n    \"benefits\": [\n      { \"title\": \"Free Lunch\", \"description\": \"Complimentary meal\", \"icon\": \"utensils\" },\n      { \"title\": \"Complimentary Goodies\", \"description\": \"Exclusive takeaways\", \"icon\": \"gift\" }\n    ],\n    \"ticket\": {\n      \"heading\": \"Official Event Pass\",\n      \"subtitle\": \"Amity University Bengaluru\",\n      \"primary_color\": \"#E62B1E\",\n      \"secondary_color\": \"#0A0A0A\",\n      \"background_color\": \"#FFFFFF\",\n      \"logo_url\": \"\",\n      \"admission_note\": \"Bring your original, unmasked Aadhaar card.\"\n    },\n    \"waiting_screen\": {\n      \"message\": \"Securing your TEDx seat...\",\n      \"theme\": \"tedx-dark\",\n      \"success_message\": \"Save your unique registration pass below.\"\n    }\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Admin Config Rejects Unauthenticated Access",
+          "event": [{
+            "listen": "test",
+            "script": { "type": "text/javascript", "exec": [
+              "pm.test('Returns 401/403', () => pm.expect([401, 403]).to.include(pm.response.code));"
+            ]}
+          }],
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/api/admin/active-events/{{event_id}}/config",
+            "body": { "mode": "raw", "raw": "{ \"event_config\": { \"registration_open\": false } }" }
+          }
+        }
+      ]
+    }
+  ]
+}

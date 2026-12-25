@@ -1,4 +1,5 @@
 """Persistent reservations and Stripe Checkout; no process-local allocation locks."""
+from backend.event_config import normalize_event_config, validate_event_config_update
 from backend.demo_ticket_email import send_demo_ticket
 
 import base64
@@ -246,6 +247,24 @@ def make_router(db):
         if not isinstance(event_id, str) or not event_id or len(event_id) > 200:
             raise HTTPException(400, 'Event ID is required.')
         participant = validate_participant(data)
+        event_rows = db.table('active_events').select('*').eq('id', event_id).execute().data
+        if event_rows:
+            ev_cfg = normalize_event_config(event_rows[0].get('event_config'))
+            if not ev_cfg['registration_open']:
+                raise HTTPException(409, 'Registration is currently closed for this event.')
+            if ev_cfg['registration_opens']:
+                try:
+                    opens_dt = datetime.fromisoformat(ev_cfg['registration_opens'].replace('Z', '+00:00'))
+                    if opens_dt.tzinfo is None:
+                        opens_dt = opens_dt.replace(tzinfo=timezone.utc)
+                    if datetime.now(timezone.utc) < opens_dt:
+                        raise HTTPException(409, 'Registration has not opened yet for this event.')
+                except ValueError:
+                    pass
+            cat = participant['participant_category']
+            if not ev_cfg['categories'].get(cat, {}).get('enabled', True):
+                label = 'Non-Amity Student' if cat == 'external' else 'Amity Student'
+                raise HTTPException(409, f'{label} registration is currently closed for this event.')
         reconcile_event(event_id)
         row = rpc('queue_join', p_event_id=event_id, p_token_hash=digest,
                   p_idempotency_key=idempotency_key, p_participant=participant)

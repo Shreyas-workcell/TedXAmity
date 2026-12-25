@@ -136,6 +136,8 @@ class TeaserContent(BaseModel):
     poster_url: Optional[str] = None
     is_active: bool = True
 
+from backend.event_config import normalize_event_config, validate_event_config_update
+
 class ActiveEvent(BaseModel):
     id: Optional[str] = None
     title: str
@@ -154,6 +156,7 @@ class ActiveEvent(BaseModel):
     seats_filled: int = 0
     is_active: bool = True
     registration_closes: Optional[str] = None
+    event_config: Optional[dict] = None
 
 # Auth helper functions
 def create_access_token(data: dict):
@@ -895,6 +898,7 @@ def event_availability(event):
         **event,
         'amity_fee_amount': _configured_fee(event, 'amity'),
         'external_fee_amount': _configured_fee(event, 'external'),
+        'event_config': normalize_event_config(event.get('event_config')),
         'seats_filled': claimed,
         'confirmed_seats': claimed,
         'occupied_seats': claimed + (holds.count or 0),
@@ -902,7 +906,42 @@ def event_availability(event):
 
 @api_router.get('/active-events')
 def get_active_events():
-    return [event_availability(event) for event in fetch_rows('active_events', transform=lambda q: q.eq('is_active', True))]
+    events = [event_availability(event) for event in fetch_rows('active_events', transform=lambda q: q.eq('is_active', True))]
+    return [ev for ev in events if ev['event_config'].get('public_visible', True)]
+
+@api_router.get('/admin/active-events')
+def get_admin_active_events(payload: dict = Depends(verify_token)):
+    return [event_availability(event) for event in fetch_rows('active_events')]
+
+@api_router.get('/admin/active-events/{event_id}/config')
+def get_admin_event_config(event_id: str, payload: dict = Depends(verify_token)):
+    rows = supabase.table('active_events').select('*').eq('id', event_id).execute().data
+    if not rows:
+        raise HTTPException(404, 'Event not found')
+    return {'event_id': event_id, 'event_config': normalize_event_config(rows[0].get('event_config'))}
+
+@api_router.put('/admin/active-events/{event_id}/config')
+def update_admin_event_config(event_id: str, body: dict, payload: dict = Depends(verify_token)):
+    rows = supabase.table('active_events').select('*').eq('id', event_id).execute().data
+    if not rows:
+        raise HTTPException(404, 'Event not found')
+    raw_cfg = body.get('event_config') if isinstance(body, dict) and 'event_config' in body else body
+    validated = validate_event_config_update(raw_cfg)
+    update_payload = {'event_config': validated}
+    if validated.get('registration_closes'):
+        update_payload['registration_closes'] = validated['registration_closes']
+    try:
+        updated = supabase.table('active_events').update(update_payload).eq('id', event_id).execute().data
+    except Exception as exc:
+        if 'event_config' in str(exc).lower():
+            raise HTTPException(
+                status_code=503,
+                detail="event_config column is not migrated yet. Apply backend/registration_experience_migration.sql on staging first.",
+            ) from exc
+        raise
+    if not updated:
+        raise HTTPException(500, 'Could not update event configuration')
+    return {'event_id': event_id, 'event_config': normalize_event_config(updated[0].get('event_config'))}
 
 @api_router.get('/active-events/{event_id}')
 def get_active_event(event_id: str):
@@ -1054,6 +1093,8 @@ async def delete_registration(registration_id: str, payload: dict = Depends(veri
 # Admin - Manage active events
 def _prepare_active_event_payload(event: ActiveEvent) -> dict:
     event_dict = event.model_dump()
+    if event_dict.get('total_seats') is None or int(event_dict['total_seats']) < 1:
+        raise HTTPException(status_code=400, detail="Total seats must be at least 1.")
     if event_dict.get('is_paid'):
         amity_raw = (event_dict.get('amity_fee_amount') or '').strip()
         external_raw = (event_dict.get('external_fee_amount') or '').strip()
@@ -1066,12 +1107,18 @@ def _prepare_active_event_payload(event: ActiveEvent) -> dict:
         event_dict['external_fee_amount'] = _validate_paid_fee(external_raw, 'Non-Amity Student Price')
         if not legacy_raw or legacy_raw.lower() == 'free':
             event_dict['fee_amount'] = event_dict['amity_fee_amount']
+    if event_dict.get('event_config') is not None:
+        event_dict['event_config'] = validate_event_config_update(event_dict['event_config'])
+        if event_dict['event_config'].get('registration_closes'):
+            event_dict['registration_closes'] = event_dict['event_config']['registration_closes']
+    else:
+        event_dict.pop('event_config', None)
     return event_dict
 
 
-def _is_missing_fee_column_error(exc: Exception) -> bool:
+def _is_missing_optional_column_error(exc: Exception) -> bool:
     msg = str(exc).lower()
-    return 'amity_fee_amount' in msg or 'external_fee_amount' in msg
+    return any(col in msg for col in ('amity_fee_amount', 'external_fee_amount', 'event_config'))
 
 
 @api_router.post("/admin/active-events")
@@ -1081,9 +1128,10 @@ async def create_active_event(event: ActiveEvent, payload: dict = Depends(verify
     try:
         response = supabase.table('active_events').insert(event_dict).execute()
     except Exception as exc:
-        if _is_missing_fee_column_error(exc):
-            event_dict.pop('amity_fee_amount', None)
-            event_dict.pop('external_fee_amount', None)
+        if _is_missing_optional_column_error(exc):
+            for col in ('amity_fee_amount', 'external_fee_amount', 'event_config'):
+                if col in str(exc).lower():
+                    event_dict.pop(col, None)
             response = supabase.table('active_events').insert(event_dict).execute()
         else:
             raise
@@ -1093,12 +1141,19 @@ async def create_active_event(event: ActiveEvent, payload: dict = Depends(verify
 async def update_active_event(event_id: str, event: ActiveEvent, payload: dict = Depends(verify_token)):
     event_dict = _prepare_active_event_payload(event)
     event_dict.pop('id', None)
+    confirmed_count = get_event_registration_count(event_id)
+    if event_dict['total_seats'] < confirmed_count:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Total seats cannot be reduced below existing confirmed registrations ({confirmed_count}).",
+        )
     try:
         response = supabase.table('active_events').update(event_dict).eq('id', event_id).execute()
     except Exception as exc:
-        if _is_missing_fee_column_error(exc):
-            event_dict.pop('amity_fee_amount', None)
-            event_dict.pop('external_fee_amount', None)
+        if _is_missing_optional_column_error(exc):
+            for col in ('amity_fee_amount', 'external_fee_amount', 'event_config'):
+                if col in str(exc).lower():
+                    event_dict.pop(col, None)
             response = supabase.table('active_events').update(event_dict).eq('id', event_id).execute()
         else:
             raise

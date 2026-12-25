@@ -9,6 +9,7 @@ import GalleryTab from '@/components/admin/GalleryTab';
 import TeaserTab from '@/components/admin/TeaserTab';
 import ScannerTab from '@/components/admin/ScannerTab';
 import VolunteersTab from '@/components/admin/VolunteersTab';
+import EventConfigTab from '@/components/admin/EventConfigTab';
 import { BACKEND_URL } from '@/lib/api';
 
 const isVideoAsset = (url = '') => /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
@@ -398,7 +399,7 @@ const AdminDashboard = () => {
     );
   }
 
-  const allTabs = ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'volunteers', 'scanner'];
+  const allTabs = ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'event-config', 'registrations', 'volunteers', 'scanner'];
   const visibleTabs = user?.role === 'volunteer' ? ['scanner'] : allTabs;
   const activeDashboardTab = user?.role === 'volunteer' ? 'scanner' : activeTab;
 
@@ -446,6 +447,7 @@ const AdminDashboard = () => {
         {activeDashboardTab === 'gallery' && <GalleryTab token={token} />}
         {activeDashboardTab === 'teaser' && <TeaserTab token={token} />}
         {activeDashboardTab === 'volunteers' && user?.role === 'admin' && <VolunteersTab token={token} />}
+        {activeDashboardTab === 'event-config' && user?.role === 'admin' && <EventConfigTab token={token} />}
         {activeDashboardTab === 'scanner' && <ScannerTab token={token} user={user || { role: 'admin', user: 'Admin' }} />}
 
         {(activeDashboardTab === 'speakers' || activeDashboardTab === 'events' || activeDashboardTab === 'team' || activeDashboardTab === 'active-events') && (
