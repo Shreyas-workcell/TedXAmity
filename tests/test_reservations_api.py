@@ -18,7 +18,7 @@ import stripe
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.reservations import make_router, token_hash
+from backend.reservations import make_router, resolve_category_fee, token_hash
 
 
 RID = "1228b6c6-4327-4da6-a868-92327903e051"
@@ -124,6 +124,7 @@ def api(monkeypatch):
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", WEBHOOK_SECRET)
     monkeypatch.setenv("APP_BASE_URL", "https://private-demo.example")
     monkeypatch.setenv("CRON_SECRET", "local-cron-secret")
+    monkeypatch.setenv("AADHAAR_HASH_PEPPER", "test-pepper-secret-value-at-least-32-chars")
     db = FakeDB()
     create = Mock(return_value=checkout())
     retrieve = Mock(return_value=checkout())
@@ -152,7 +153,8 @@ def resolutions(api):
 
 def participant(**changes):
     result = {"event_id": "demo-event", "name": "Test Participant", "email": "TEST@example.com",
-              "contact_number": "9999999999", "participant_category": "external", "organization": "Test College"}
+              "contact_number": "9999999999", "participant_category": "external",
+              "aadhaar_number": "123456789012", "dob": "2002-05-15", "organization": "Test College"}
     result.update(changes)
     return result
 
@@ -350,3 +352,114 @@ def test_unsupported_webhook_type_does_not_mutate_reservation(api):
     assert api.client.post("/api/payments/stripe/webhook", content=body, headers=headers).status_code == 200
     assert not api.db.calls
     api.retrieve.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_aadhaar", ["", "12345", "1234567890123", "12345678901a", "1234 5678 9012", None])
+def test_invalid_aadhaar_is_rejected_before_queue(api, bad_aadhaar):
+    response = api.client.post("/api/register", json=participant(aadhaar_number=bad_aadhaar), headers=HEADERS)
+    assert response.status_code == 400
+    assert not api.db.calls
+
+
+def test_raw_aadhaar_is_never_stored_in_reservation_payload(api):
+    api.db.row["state"] = "ALLOCATED"
+    raw = "987654321098"
+    expected_hmac = hmac.new(
+        b"test-pepper-secret-value-at-least-32-chars",
+        raw.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    response = api.client.post("/api/register", json=participant(aadhaar_number=raw), headers=HEADERS)
+    assert response.status_code == 200
+    stored = [params for name, params in api.db.calls if name == "queue_join"][0]["p_participant"]
+    assert "aadhaar_number" not in stored
+    assert stored["aadhaar_last4"] == "1098"
+    assert stored["aadhaar_hash"] == expected_hmac
+    assert stored["aadhaar_hash"] != hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("bad_pepper", ["", "too-short-pepper"])
+def test_missing_or_weak_aadhaar_pepper_fails_closed(api, monkeypatch, bad_pepper):
+    monkeypatch.setenv("AADHAAR_HASH_PEPPER", bad_pepper)
+    response = api.client.post("/api/register", json=participant(aadhaar_number="123456789012"), headers=HEADERS)
+    assert response.status_code == 503
+    assert "AADHAAR_HASH_PEPPER" not in response.text
+    assert not api.db.calls
+
+
+def test_amity_dob_is_optional_while_validating_if_provided(api):
+    api.db.row["state"] = "ALLOCATED"
+    base = {
+        "event_id": "demo-event",
+        "participant_category": "amity",
+        "name": "Amity Student",
+        "email": "student@amity.edu",
+        "contact_number": "9876543210",
+        "aadhaar_number": "123456789012",
+        "dob": "",
+        "enrollment_number": "A12345678",
+        "course": "B.Tech CSE",
+        "school": "ASET",
+    }
+    response = api.client.post("/api/register", json=base, headers=HEADERS)
+    assert response.status_code == 200
+    stored = [params for name, params in api.db.calls if name == "queue_join"][0]["p_participant"]
+    assert stored["dob"] is None
+
+    bad_dob = {**base, "dob": "invalid-date"}
+    assert api.client.post("/api/register", json=bad_dob, headers=HEADERS).status_code == 400
+
+
+def test_external_participant_requires_dob_and_organization(api):
+    assert api.client.post("/api/register", json=participant(dob=""), headers=HEADERS).status_code == 400
+    assert api.client.post("/api/register", json=participant(dob="not-a-date"), headers=HEADERS).status_code == 400
+    assert api.client.post("/api/register", json=participant(organization=""), headers=HEADERS).status_code == 400
+    assert not api.db.calls
+
+
+def test_amity_participant_requires_amity_fields_and_aadhaar(api):
+    base = {
+        "event_id": "demo-event",
+        "participant_category": "amity",
+        "name": "Amity Student",
+        "email": "student@amity.edu",
+        "contact_number": "9876543210",
+        "aadhaar_number": "123456789012",
+        "dob": "2004-01-10",
+        "enrollment_number": "A12345678",
+        "course": "B.Tech CSE",
+        "school": "ASET",
+    }
+    assert api.client.post("/api/register", json=base, headers=HEADERS).status_code == 200
+    stored = [params for name, params in api.db.calls if name == "queue_join"][0]["p_participant"]
+    assert stored["organization"] is None
+    assert "aadhaar_number" not in stored
+    assert stored["aadhaar_last4"] == "9012"
+
+
+def test_resolve_category_fee_is_independent_and_defaults_to_499():
+    default_event = {"is_paid": True}
+    assert resolve_category_fee(default_event, "amity") == "499"
+    assert resolve_category_fee(default_event, "external") == "499"
+
+    custom_event = {"is_paid": True, "amity_fee_amount": "599", "external_fee_amount": "499"}
+    assert resolve_category_fee(custom_event, "amity") == "599"
+    assert resolve_category_fee(custom_event, "external") == "499"
+
+    custom_external = {"is_paid": True, "amity_fee_amount": "499", "external_fee_amount": "799"}
+    assert resolve_category_fee(custom_external, "amity") == "499"
+    assert resolve_category_fee(custom_external, "external") == "799"
+
+    assert resolve_category_fee({"is_paid": False, "amity_fee_amount": "599"}, "amity") == "Free"
+    assert resolve_category_fee({"is_paid": True, "fee_amount": "500"}, "external") == "500"
+
+
+def test_frontend_price_override_is_ignored(api):
+    api.db.row["state"] = "ALLOCATED"
+    tampered = participant(fee_amount="1", amount_minor=100, payable_amount="1")
+    response = api.client.post("/api/register", json=tampered, headers=HEADERS)
+    assert response.status_code == 200
+    stored = [params for name, params in api.db.calls if name == "queue_join"][0]["p_participant"]
+    assert "fee_amount" not in stored
+    assert "amount_minor" not in stored
+    assert "payable_amount" not in stored

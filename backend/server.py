@@ -145,6 +145,8 @@ class ActiveEvent(BaseModel):
     description: str
     is_paid: bool = False
     fee_amount: Optional[str] = None
+    amity_fee_amount: Optional[str] = "499"
+    external_fee_amount: Optional[str] = "499"
     payment_qr_url: Optional[str] = None
     payment_link: Optional[str] = None
     upi_id: Optional[str] = None
@@ -863,11 +865,40 @@ def sync_event_seats_filled(event_id: str) -> int:
 
 
 # Active events endpoints (for registration)
+def _configured_fee(event: dict, category: str) -> str:
+    raw = (
+        event.get('external_fee_amount')
+        if category == 'external'
+        else event.get('amity_fee_amount')
+    )
+    if raw is None or not str(raw).strip() or str(raw).strip().lower() == 'free':
+        raw = event.get('fee_amount')
+    if raw is None or not str(raw).strip() or str(raw).strip().lower() == 'free':
+        return '499'
+    return str(raw).strip()
+
+
+def _validate_paid_fee(raw_value: str, label: str) -> str:
+    cleaned = re.sub(r'^(₹|INR|Rs\.?)\s*', '', raw_value.strip(), flags=re.IGNORECASE)
+    if not re.fullmatch(r'[0-9]+(\.[0-9]{1,2})?', cleaned) or float(cleaned) <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must be a positive numeric amount (e.g. 499 or 599.50).",
+        )
+    return raw_value.strip()
+
+
 def event_availability(event):
     claimed = get_event_registration_count(event['id'])
     holds = supabase.table('seat_reservations').select('id', count='exact', head=True).eq('event_id', event['id']).in_('state', ['ALLOCATED', 'PAYMENT_PENDING']).execute()
-    return {**event, 'seats_filled': claimed, 'confirmed_seats': claimed,
-            'occupied_seats': claimed + (holds.count or 0)}
+    return {
+        **event,
+        'amity_fee_amount': _configured_fee(event, 'amity'),
+        'external_fee_amount': _configured_fee(event, 'external'),
+        'seats_filled': claimed,
+        'confirmed_seats': claimed,
+        'occupied_seats': claimed + (holds.count or 0),
+    }
 
 @api_router.get('/active-events')
 def get_active_events():
@@ -929,7 +960,7 @@ def generate_qr_png_bytes(payload: dict) -> bytes:
 
 
 # Registration and tickets are served through capability-authenticated queue routes.
-from backend.reservations import make_router
+from backend.reservations import make_router, resolve_category_fee
 app.include_router(make_router(supabase))
 
 # Legacy ticket lookup now requires the existing admin identity. Participants use
@@ -1021,18 +1052,56 @@ async def delete_registration(registration_id: str, payload: dict = Depends(veri
     return {"status": "deleted"}
 
 # Admin - Manage active events
+def _prepare_active_event_payload(event: ActiveEvent) -> dict:
+    event_dict = event.model_dump()
+    if event_dict.get('is_paid'):
+        amity_raw = (event_dict.get('amity_fee_amount') or '').strip()
+        external_raw = (event_dict.get('external_fee_amount') or '').strip()
+        legacy_raw = (event_dict.get('fee_amount') or '').strip()
+        if not amity_raw or amity_raw.lower() == 'free':
+            amity_raw = legacy_raw if legacy_raw and legacy_raw.lower() != 'free' else '499'
+        if not external_raw or external_raw.lower() == 'free':
+            external_raw = legacy_raw if legacy_raw and legacy_raw.lower() != 'free' else '499'
+        event_dict['amity_fee_amount'] = _validate_paid_fee(amity_raw, 'Amity Student Price')
+        event_dict['external_fee_amount'] = _validate_paid_fee(external_raw, 'Non-Amity Student Price')
+        if not legacy_raw or legacy_raw.lower() == 'free':
+            event_dict['fee_amount'] = event_dict['amity_fee_amount']
+    return event_dict
+
+
+def _is_missing_fee_column_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return 'amity_fee_amount' in msg or 'external_fee_amount' in msg
+
+
 @api_router.post("/admin/active-events")
 async def create_active_event(event: ActiveEvent, payload: dict = Depends(verify_token)):
-    event_dict = event.model_dump()
+    event_dict = _prepare_active_event_payload(event)
     event_dict['id'] = str(uuid.uuid4())
-    response = supabase.table('active_events').insert(event_dict).execute()
+    try:
+        response = supabase.table('active_events').insert(event_dict).execute()
+    except Exception as exc:
+        if _is_missing_fee_column_error(exc):
+            event_dict.pop('amity_fee_amount', None)
+            event_dict.pop('external_fee_amount', None)
+            response = supabase.table('active_events').insert(event_dict).execute()
+        else:
+            raise
     return response.data[0]
 
 @api_router.put("/admin/active-events/{event_id}")
 async def update_active_event(event_id: str, event: ActiveEvent, payload: dict = Depends(verify_token)):
-    event_dict = event.model_dump()
+    event_dict = _prepare_active_event_payload(event)
     event_dict.pop('id', None)
-    response = supabase.table('active_events').update(event_dict).eq('id', event_id).execute()
+    try:
+        response = supabase.table('active_events').update(event_dict).eq('id', event_id).execute()
+    except Exception as exc:
+        if _is_missing_fee_column_error(exc):
+            event_dict.pop('amity_fee_amount', None)
+            event_dict.pop('external_fee_amount', None)
+            response = supabase.table('active_events').update(event_dict).eq('id', event_id).execute()
+        else:
+            raise
     return response.data[0]
 
 @api_router.delete("/admin/active-events/{event_id}")

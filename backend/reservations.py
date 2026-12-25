@@ -3,6 +3,7 @@ from backend.demo_ticket_email import send_demo_ticket
 
 import base64
 import hashlib
+import hmac
 import io
 import logging
 import os
@@ -23,6 +24,48 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def resolve_category_fee(event, category):
+    """Return authoritative payable fee string for the given participant category.
+
+    Never trusts any price submitted by the frontend. Defaults to '499' when a
+    category-specific price and legacy fee_amount are not configured.
+    """
+    if not event.get('is_paid'):
+        return 'Free'
+    cat = (category or 'amity').strip().lower()
+    raw = (
+        event.get('external_fee_amount')
+        if cat == 'external'
+        else event.get('amity_fee_amount')
+    )
+    if raw is None or not str(raw).strip():
+        raw = event.get('fee_amount')
+    if raw is None or not str(raw).strip():
+        return '499'
+    return str(raw).strip()
+
+
+def validate_aadhaar(raw_value):
+    """Validate mandatory 12-digit numeric Aadhaar and return privacy-safe metadata.
+
+    Uses HMAC-SHA256 with a required server-side secret pepper (`AADHAAR_HASH_PEPPER`).
+    Never silently falls back to unpeppered SHA-256 and never returns raw Aadhaar.
+    """
+    if not isinstance(raw_value, str):
+        raise HTTPException(400, 'Aadhaar number must be exactly 12 digits.')
+    value = raw_value.strip()
+    if not value:
+        raise HTTPException(400, 'Aadhaar number is required.')
+    if not re.fullmatch(r'\d{12}', value):
+        raise HTTPException(400, 'Aadhaar number must contain exactly 12 digits (numbers only).')
+    pepper = os.getenv('AADHAAR_HASH_PEPPER', '')
+    if len(pepper) < 32:
+        log.error('AADHAAR_HASH_PEPPER is missing or shorter than 32 characters; failing closed.')
+        raise HTTPException(503, 'Registration identity verification is temporarily unavailable.')
+    digest = hmac.new(pepper.encode('utf-8'), value.encode('utf-8'), hashlib.sha256).hexdigest()
+    return value[-4:], digest
+
+
 def validate_participant(data):
     fields = ('name', 'email', 'contact_number', 'participant_category', 'enrollment_number',
               'dob', 'course', 'school', 'organization', 'payment_receipt_url')
@@ -38,17 +81,30 @@ def validate_participant(data):
         raise HTTPException(400, 'Invalid participant category.')
     if not clean['name'] or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', clean['email']) or len(clean['contact_number']) < 7:
         raise HTTPException(400, 'Valid name, email and contact number are required.')
-    required = ('enrollment_number', 'dob', 'course', 'school') if clean['participant_category'] == 'amity' else ('organization',)
+
+    # Mandatory 12-digit Aadhaar validation for both Amity and Non-Amity participants.
+    # Never persist or expose the raw Aadhaar number.
+    aadhaar_last4, aadhaar_hash = validate_aadhaar(data.get('aadhaar_number'))
+    clean['aadhaar_last4'] = aadhaar_last4
+    clean['aadhaar_hash'] = aadhaar_hash
+
+    # DOB is mandatory for Non-Amity participants and optional for Amity students.
+    required = ('enrollment_number', 'course', 'school') if clean['participant_category'] == 'amity' else ('dob', 'organization')
     if not all(clean[f] for f in required):
         raise HTTPException(400, 'Complete all required participant fields.')
-    if clean['participant_category'] == 'amity':
+
+    if clean['dob']:
         try:
             datetime.strptime(clean['dob'], '%Y-%m-%d')
         except ValueError:
             raise HTTPException(400, 'Date of birth must be a valid date.')
+    else:
+        clean['dob'] = None
+
+    if clean['participant_category'] == 'amity':
         clean['organization'] = None
     else:
-        for field in ('enrollment_number', 'dob', 'course', 'school'):
+        for field in ('enrollment_number', 'course', 'school'):
             clean[field] = None
     sessions = data.get('selected_sessions', [])
     if not isinstance(sessions, list) or len(sessions) > 50 or any(not isinstance(s, str) for s in sessions):
