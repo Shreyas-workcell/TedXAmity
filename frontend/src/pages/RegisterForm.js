@@ -1,61 +1,90 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { TicketCard } from '@/components/TicketCard';
+import { PassIncludes } from '@/components/PassIncludes';
+import { WaitingOverlay } from '@/components/WaitingOverlay';
+import { getEventConfig } from '@/lib/eventConfig';
 import { BACKEND_URL } from '@/lib/api';
 import { useReservation } from '@/hooks/useReservation';
 import { ReservationStatus } from '@/components/ReservationStatus';
 import {
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   GraduationCap,
   Briefcase,
   Calendar,
   MapPin,
-  Users,
   AlertCircle,
   Loader2,
-  CreditCard,
+  ShieldCheck,
+  IdCard,
 } from 'lucide-react';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const AADHAAR_REGEX = /^\d{12}$/;
 
-const formatFeeDisplay = (feeAmount) => {
-  if (!feeAmount) return 'Free';
-  const trimmed = String(feeAmount).trim();
-  if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    return `₹${trimmed}`;
-  }
-  return trimmed;
+const formatFeeDisplay = (feeAmount, isPaid = true) => {
+  if (!isPaid) return 'Free';
+  const raw = feeAmount === null || feeAmount === undefined || String(feeAmount).trim() === ''
+    ? '499'
+    : String(feeAmount).trim();
+  if (/^free$/i.test(raw)) return 'Free';
+  if (/^\d+(\.\d+)?$/.test(raw)) return `₹${raw}`;
+  return raw;
 };
 
 const RegisterForm = () => {
-  const { eventId } = useParams();
+  const { eventId, category: routeCategory } = useParams();
   const navigate = useNavigate();
   const [event, setEvent] = useState(null);
   const [loading, setLoading] = useState(true);
   const flow = useReservation(eventId);
   const submitting = flow.busy === 'submitting';
-  const registrationResult = flow.reservation?.state === 'CONFIRMED' ? flow.reservation.registration : null;
+  const registrationResult =
+    flow.reservation?.state === 'CONFIRMED' ? flow.reservation.registration : null;
+
   const [submitError, setSubmitError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
-
-  const [participantCategory, setParticipantCategory] = useState('amity');
+  const [showOverlayError, setShowOverlayError] = useState(false);
 
   const [formData, setFormData] = useState({
     name: '',
-    enrollment_number: '',
-    dob: '',
-    contact_number: '',
     email: '',
+    contact_number: '',
+    aadhaar_number: '',
+    dob: '',
+    enrollment_number: '',
     course: '',
     school: '',
     organization: '',
     selected_sessions: [],
   });
+
+  // Normalize route category: undefined = category selection screen
+  const normalizedCategory = useMemo(() => {
+    if (!routeCategory) return null;
+    const lowered = routeCategory.toLowerCase();
+    if (lowered === 'amity' || lowered === 'external') return lowered;
+    return 'invalid';
+  }, [routeCategory]);
+
+  // Redirect invalid category slugs cleanly without creating duplicate history entries
+  useEffect(() => {
+    if (normalizedCategory === 'invalid') {
+      navigate(`/register/${eventId}`, { replace: true });
+    }
+  }, [normalizedCategory, eventId, navigate]);
+
+  // Clear stale field errors when switching between category routes
+  useEffect(() => {
+    setFieldErrors({});
+    setSubmitError('');
+  }, [normalizedCategory]);
 
   const fetchEvent = useCallback(async () => {
     try {
@@ -72,6 +101,24 @@ const RegisterForm = () => {
     fetchEvent();
   }, [fetchEvent]);
 
+  const hasInAppHistory = () => Boolean(window.history.state && window.history.state.idx > 0);
+
+  const handleBackFromSelection = () => {
+    if (hasInAppHistory()) {
+      navigate(-1);
+    } else {
+      navigate('/', { replace: true });
+    }
+  };
+
+  const handleBackFromForm = () => {
+    if (hasInAppHistory()) {
+      navigate(-1);
+    } else {
+      navigate(`/register/${eventId}`, { replace: true });
+    }
+  };
+
   const handleFieldChange = (field, value) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
     if (fieldErrors[field]) {
@@ -86,25 +133,27 @@ const RegisterForm = () => {
     }
   };
 
-  const handleCategoryChange = (category) => {
-    if (category === participantCategory) return;
-    setParticipantCategory(category);
-    setFieldErrors({});
-    setSubmitError('');
+  const handleAadhaarChange = (rawValue) => {
+    const hasNonDigit = /\D/.test(rawValue);
+    const digitsOnly = rawValue.replace(/\D/g, '').slice(0, 12);
+    setFormData((prev) => ({ ...prev, aadhaar_number: digitsOnly }));
+
+    if (hasNonDigit) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        aadhaar_number: 'Aadhaar number must contain digits only (no letters or symbols).',
+      }));
+    } else if (fieldErrors.aadhaar_number) {
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next.aadhaar_number;
+        return next;
+      });
+    }
+    if (submitError) setSubmitError('');
   };
 
-  // External participant required fields check for dynamic fee reveal
-  const isExternalDetailsComplete = useMemo(() => {
-    if (participantCategory !== 'external') return false;
-    return (
-      formData.name.trim().length >= 2 &&
-      EMAIL_REGEX.test(formData.email.trim()) &&
-      formData.contact_number.trim().length >= 7 &&
-      formData.organization.trim().length >= 2
-    );
-  }, [participantCategory, formData]);
-
-  const validateForm = () => {
+  const validateForm = (category) => {
     const errors = {};
     if (!formData.name.trim()) {
       errors.name = 'Full name is required.';
@@ -112,16 +161,17 @@ const RegisterForm = () => {
     if (!formData.email.trim() || !EMAIL_REGEX.test(formData.email.trim())) {
       errors.email = 'Please enter a valid email address.';
     }
-    if (!formData.contact_number.trim() || formData.contact_number.trim().length < 7) {
-      errors.contact_number = 'Please enter a valid mobile/contact number.';
+    if (!formData.contact_number.trim() || formData.contact_number.replace(/\D/g, '').length < 7) {
+      errors.contact_number = 'Please enter a valid mobile number.';
     }
-
-    if (participantCategory === 'amity') {
+    if (!formData.aadhaar_number.trim()) {
+      errors.aadhaar_number = 'Aadhaar number is required.';
+    } else if (!AADHAAR_REGEX.test(formData.aadhaar_number.trim())) {
+      errors.aadhaar_number = 'Aadhaar number must be exactly 12 digits.';
+    }
+    if (category === 'amity') {
       if (!formData.enrollment_number.trim()) {
         errors.enrollment_number = 'Enrollment number is required.';
-      }
-      if (!formData.dob.trim()) {
-        errors.dob = 'Date of birth is required.';
       }
       if (!formData.course.trim()) {
         errors.course = 'Course is required.';
@@ -130,8 +180,11 @@ const RegisterForm = () => {
         errors.school = 'School is required.';
       }
     } else {
+      if (!formData.dob.trim()) {
+        errors.dob = 'Date of birth is required.';
+      }
       if (!formData.organization.trim()) {
-        errors.organization = 'Organization or institution is required.';
+        errors.organization = 'Institution or organization is required.';
       }
     }
 
@@ -141,39 +194,44 @@ const RegisterForm = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || !normalizedCategory || normalizedCategory === 'invalid') return;
 
     setSubmitError('');
-    if (!validateForm()) {
-      setSubmitError('Please fix the highlighted fields before submitting.');
+    if (!validateForm(normalizedCategory)) {
+      setSubmitError('Please fix the highlighted fields before continuing.');
       return;
     }
 
+    // Payable amount is NEVER submitted from the frontend — it is computed on the backend.
     const payload = {
       event_id: eventId,
-      participant_category: participantCategory,
+      participant_category: normalizedCategory,
       name: formData.name.trim(),
       email: formData.email.trim(),
       contact_number: formData.contact_number.trim(),
+      aadhaar_number: formData.aadhaar_number.trim(),
+      dob: formData.dob.trim(),
       selected_sessions: formData.selected_sessions,
     };
-    if (participantCategory === 'amity') {
+
+    if (normalizedCategory === 'amity') {
       payload.enrollment_number = formData.enrollment_number.trim();
-      payload.dob = formData.dob.trim();
       payload.course = formData.course.trim();
       payload.school = formData.school.trim();
     } else {
       payload.organization = formData.organization.trim();
     }
+
+    setShowOverlayError(true);
     await flow.submit(payload);
   };
 
-  if (loading || flow.recovering) {
+  if (loading || flow.recovering || normalizedCategory === 'invalid') {
     return (
       <div className="min-h-screen bg-black flex items-center justify-center">
         <div className="flex items-center gap-3 text-white/60 font-sans">
           <Loader2 className="w-5 h-5 animate-spin text-brand-red" />
-          <span>Loading event details...</span>
+          <span>Loading registration details...</span>
         </div>
       </div>
     );
@@ -182,19 +240,28 @@ const RegisterForm = () => {
   if (!event) {
     return (
       <div className="min-h-screen bg-black flex items-center justify-center px-6">
-        <div className="text-center bg-[#0A0A0A] border border-white/10 rounded-2xl p-10 max-w-md w-full">
-          <p className="text-white/70 font-sans text-lg mb-6">Event not found</p>
+        <div className="text-center bg-[#0A0A0A] border border-white/10 rounded-2xl p-10 max-w-md w-full space-y-5">
+          <p className="text-white/75 font-sans text-lg">Event not found</p>
           <Button
-            onClick={() => navigate('/register')}
+            onClick={() => navigate('/', { replace: true })}
             variant="outline"
             className="border-white/20 text-white hover:bg-white/10"
           >
-            Back to Events
+            Back to Home
           </Button>
         </div>
       </div>
     );
   }
+
+  // Confirmed registration ticket view
+  const eventConfig = getEventConfig(event);
+  const fieldCfg = eventConfig.form.fields;
+  const registrationClosedByConfig =
+    !eventConfig.registration_open ||
+    (eventConfig.registration_opens &&
+      !Number.isNaN(Date.parse(eventConfig.registration_opens)) &&
+      Date.now() < Date.parse(eventConfig.registration_opens));
 
   if (registrationResult) {
     return (
@@ -203,7 +270,7 @@ const RegisterForm = () => {
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5 }}
+            transition={{ duration: 0.45 }}
             className="bg-[#0A0A0A] border border-white/10 rounded-2xl p-6 sm:p-10 space-y-8"
           >
             <div className="text-center space-y-3">
@@ -216,12 +283,12 @@ const RegisterForm = () => {
               <h2 className="font-display text-3xl sm:text-4xl font-bold text-white">
                 Welcome, {registrationResult.name}
               </h2>
-              <p className="text-white/70 font-sans max-w-xl mx-auto">
+              <p className="text-white/70 font-sans max-w-xl mx-auto text-sm sm:text-base">
                 You are registered for{' '}
                 <span className="text-white font-semibold">
                   {event.title} — {event.theme}
                 </span>
-                . Save your unique registration pass below for entry.
+                . {eventConfig.waiting_screen.success_message}
               </p>
             </div>
 
@@ -249,7 +316,7 @@ const RegisterForm = () => {
                 </p>
                 <p className="text-white font-sans font-semibold mt-1">
                   {registrationResult.participant_category === 'external'
-                    ? 'External Participant'
+                    ? 'Non-Amity Student'
                     : 'Amity Student'}
                 </p>
               </div>
@@ -258,9 +325,22 @@ const RegisterForm = () => {
             {/* Downloadable Two-Tone QR Ticket */}
             <TicketCard registration={registrationResult} event={event} />
 
+            {/* Event-day verification reminder */}
+            <div className="rounded-xl border border-white/10 bg-black/60 p-4 flex items-start gap-3 text-sm font-sans text-white/75">
+              <IdCard className="w-5 h-5 text-brand-red shrink-0 mt-0.5" />
+              <p>
+                <span className="text-white font-semibold">Event-Day Verification:</span>{' '}
+                Please bring your original, unmasked Aadhaar card
+                {registrationResult.participant_category !== 'external'
+                  ? ' and your Amity University college ID card'
+                  : ''}{' '}
+                for entry verification.
+              </p>
+            </div>
+
             <div className="pt-2 flex justify-center">
               <Button
-                onClick={() => navigate('/')}
+                onClick={() => navigate('/', { replace: true })}
                 variant="outline"
                 className="border-white/20 text-white/80 hover:text-white hover:bg-white/10"
               >
@@ -273,53 +353,110 @@ const RegisterForm = () => {
     );
   }
 
-  if (flow.reservation || flow.session?.id || submitting) {
-    return <ReservationStatus flow={flow} event={event} onBack={() => navigate('/register')} />;
+  // Immediate animated waiting overlay while submitting (or displaying retryable submit error)
+  if (submitting) {
+    return (
+      <WaitingOverlay
+        show
+        message={eventConfig.waiting_screen.message}
+        theme={eventConfig.waiting_screen.theme}
+      />
+    );
   }
 
-  if ((event.confirmed_seats ?? event.seats_filled) >= event.total_seats) {
+  // Active reservation / Stripe return status view
+  if (flow.reservation || flow.session?.id) {
+    return (
+      <ReservationStatus
+        flow={flow}
+        event={event}
+        onBack={handleBackFromSelection}
+      />
+    );
+  }
+
+  // Registration closed via Admin Event Config
+  if (registrationClosedByConfig) {
     return (
       <div className="min-h-screen bg-black flex items-center justify-center px-6">
-        <div className="bg-[#0A0A0A] border border-white/15 rounded-2xl p-8 max-w-lg text-white space-y-4">
-          <h1 className="font-display text-3xl font-bold">Event sold out</h1>
-          <p className="text-white/70">All seats for {event.title} are confirmed. Check back for future events.</p>
-          <Button onClick={() => navigate('/register')} className="bg-brand-red text-white">Back to events</Button>
+        <div className="bg-[#0A0A0A] border border-white/15 rounded-2xl p-8 max-w-lg text-white space-y-4 text-center">
+          <h1 className="font-display text-3xl font-bold">Registration Closed</h1>
+          <p className="text-white/70 font-sans">
+            Registration for {event.title} is currently closed. Please check back later for updates.
+          </p>
+          <Button
+            onClick={handleBackFromSelection}
+            className="bg-brand-red hover:bg-brand-ember text-white"
+          >
+            Back to Events
+          </Button>
         </div>
       </div>
     );
   }
 
-  const inputBaseClass =
-    'bg-black/80 border-white/15 text-white placeholder:text-white/30 focus:border-brand-red focus-visible:ring-brand-red/30 h-11 rounded-lg transition-colors';
+  // Sold out state (underlying backend capacity check preserved; no numeric seat counters displayed)
+  if ((event.confirmed_seats ?? event.seats_filled) >= event.total_seats) {
+    return (
+      <div className="min-h-screen bg-black flex items-center justify-center px-6">
+        <div className="bg-[#0A0A0A] border border-white/15 rounded-2xl p-8 max-w-lg text-white space-y-4 text-center">
+          <h1 className="font-display text-3xl font-bold">Registration Closed</h1>
+          <p className="text-white/70 font-sans">
+            This event is currently at full capacity for {event.title}. Please check back for future events.
+          </p>
+          <Button
+            onClick={handleBackFromSelection}
+            className="bg-brand-red hover:bg-brand-ember text-white"
+          >
+            Back to Events
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
-  const feeDisplay = formatFeeDisplay(event.fee_amount);
+  const amityFeeDisplay = formatFeeDisplay(
+    event.amity_fee_amount ?? event.fee_amount,
+    event.is_paid
+  );
+  const externalFeeDisplay = formatFeeDisplay(
+    event.external_fee_amount ?? event.fee_amount,
+    event.is_paid
+  );
 
-  return (
-    <div className="min-h-screen bg-black py-14 sm:py-20 px-4 sm:px-6">
-      <div className="max-w-3xl mx-auto">
-        <Button
-          onClick={() => navigate('/register')}
-          variant="outline"
-          className="mb-8 border-white/15 text-white/80 hover:text-white hover:bg-white/10"
-        >
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Events
-        </Button>
+  // STEP 1: Participant Category Selection Screen (/register/:eventId)
+  if (!normalizedCategory) {
+    return (
+      <div className="min-h-screen bg-black py-12 sm:py-18 px-4 sm:px-6 relative overflow-hidden">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(230,43,30,0.16),_transparent_55%)]" />
 
-        <motion.div
-          initial={{ opacity: 0, y: 24 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5 }}
-        >
-          {/* Event Header */}
-          <div className="mb-8">
-            <p className="text-xs font-sans font-bold uppercase tracking-[0.25em] text-brand-red mb-3">
-              Event Registration
+        <div className="max-w-5xl mx-auto relative z-10 space-y-10">
+          <Button
+            onClick={handleBackFromSelection}
+            variant="outline"
+            className="border-white/15 bg-black/60 text-white/80 hover:text-white hover:bg-white/10"
+          >
+            <ArrowLeft className="w-4 h-4 mr-2" />
+            Back
+          </Button>
+
+          {/* Header */}
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45 }}
+            className="text-center space-y-4"
+          >
+            <p className="text-xs font-sans font-bold uppercase tracking-[0.28em] text-brand-red">
+              {event.title}
             </p>
-            <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold text-white tracking-tight mb-4">
-              {event.title}: <span className="text-brand-red">{event.theme}</span>
+            <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold text-white tracking-tight">
+              Choose Your <span className="text-brand-red">Participant Pass</span>
             </h1>
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-white/65 font-sans">
+            <p className="text-white/65 font-sans text-base sm:text-lg max-w-2xl mx-auto">
+              Are you currently a student at Amity University Bengaluru? Select your category below to proceed with your registration.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 pt-2 text-sm text-white/65 font-sans">
               <span className="inline-flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-brand-red" />
                 {event.event_date}
@@ -328,114 +465,337 @@ const RegisterForm = () => {
                 <MapPin className="w-4 h-4 text-brand-red" />
                 {event.venue}
               </span>
-              <span className="inline-flex items-center gap-2">
-                <Users className="w-4 h-4 text-brand-red" />
-                {event.seats_filled} / {event.total_seats} registered
-              </span>
             </div>
+          </motion.div>
+
+          {/* Two Category Selection Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Option 1: Amity Student */}
+            <motion.button
+              type="button"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45, delay: 0.05 }}
+              whileHover={{ y: -4 }}
+              onClick={() => navigate(`/register/${eventId}/amity`)}
+              className="group text-left rounded-2xl border border-white/15 bg-[#0A0A0A] p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 hover:border-brand-red hover:shadow-[0_0_32px_rgba(230,43,30,0.18)]"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-4 mb-6">
+                  <div className="w-14 h-14 rounded-xl bg-brand-red/15 border border-brand-red/35 flex items-center justify-center text-brand-red transition-colors duration-200 group-hover:bg-brand-red group-hover:text-white">
+                    <GraduationCap className="w-7 h-7" />
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[11px] font-sans font-semibold uppercase tracking-wider text-white/45">
+                      Individual Pass
+                    </p>
+                    <p className="font-display text-3xl sm:text-4xl font-bold text-white">
+                      {amityFeeDisplay}
+                    </p>
+                  </div>
+                </div>
+
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-white mb-2">
+                  Yes, I am an Amity Student
+                </h2>
+                <p className="font-sans text-sm text-white/60 leading-relaxed mb-6">
+                  For currently enrolled students of Amity University. Register with your enrollment details and Aadhaar number.
+                </p>
+
+                <ul className="space-y-2.5 text-xs sm:text-sm font-sans text-white/75 mb-8">
+                  <li className="flex items-center gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-brand-red shrink-0" />
+                    No Aadhaar or college ID card upload required
+                  </li>
+                  <li className="flex items-center gap-2.5">
+                    <IdCard className="w-4 h-4 text-brand-red shrink-0" />
+                    Bring original unmasked Aadhaar &amp; college ID on event day
+                  </li>
+                </ul>
+              </div>
+
+              <div className="inline-flex items-center justify-between w-full rounded-xl bg-brand-red px-5 py-3.5 font-sans font-bold text-sm sm:text-base text-white transition-colors duration-200 group-hover:bg-brand-ember">
+                <span>Continue as Amity Student</span>
+                <ArrowRight className="w-5 h-5 transition-transform duration-200 group-hover:translate-x-1" />
+              </div>
+            </motion.button>
+
+            {/* Option 2: Non-Amity Student */}
+            <motion.button
+              type="button"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45, delay: 0.12 }}
+              whileHover={{ y: -4 }}
+              onClick={() => navigate(`/register/${eventId}/external`)}
+              className="group text-left rounded-2xl border border-white/15 bg-[#0A0A0A] p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 hover:border-brand-red hover:shadow-[0_0_32px_rgba(230,43,30,0.18)]"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-4 mb-6">
+                  <div className="w-14 h-14 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-white transition-colors duration-200 group-hover:bg-brand-red group-hover:border-brand-red">
+                    <Briefcase className="w-7 h-7" />
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[11px] font-sans font-semibold uppercase tracking-wider text-white/45">
+                      Individual Pass
+                    </p>
+                    <p className="font-display text-3xl sm:text-4xl font-bold text-white">
+                      {externalFeeDisplay}
+                    </p>
+                  </div>
+                </div>
+
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-white mb-2">
+                  No, I am a Non-Amity Student
+                </h2>
+                <p className="font-sans text-sm text-white/60 leading-relaxed mb-6">
+                  For students from other institutions, guests, and working professionals attending TEDx Amity Bengaluru.
+                </p>
+
+                <ul className="space-y-2.5 text-xs sm:text-sm font-sans text-white/75 mb-8">
+                  <li className="flex items-center gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-brand-red shrink-0" />
+                    No Aadhaar card image upload required
+                  </li>
+                  <li className="flex items-center gap-2.5">
+                    <IdCard className="w-4 h-4 text-brand-red shrink-0" />
+                    Bring original unmasked Aadhaar card on event day
+                  </li>
+                </ul>
+              </div>
+
+              <div className="inline-flex items-center justify-between w-full rounded-xl border border-white/20 bg-white/10 px-5 py-3.5 font-sans font-bold text-sm sm:text-base text-white transition-colors duration-200 group-hover:bg-brand-red group-hover:border-brand-red">
+                <span>Continue as Non-Amity Student</span>
+                <ArrowRight className="w-5 h-5 transition-transform duration-200 group-hover:translate-x-1" />
+              </div>
+            </motion.button>
           </div>
 
-          <form
-            onSubmit={handleSubmit}
-            noValidate
-            className="bg-[#0A0A0A] border border-white/10 rounded-2xl p-6 sm:p-8 space-y-8 shadow-2xl"
-          >
-            {/* Participant Category Selector */}
-            <div className="space-y-3">
-              <label className="text-white font-sans font-semibold text-base block">
-                Are you associated with Amity University?
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleCategoryChange('amity')}
-                  className={`flex items-center gap-3.5 p-4 rounded-xl border text-left transition-all duration-200 ${
-                    participantCategory === 'amity'
-                      ? 'bg-brand-red/12 border-brand-red text-white shadow-[0_0_20px_rgba(230,43,30,0.12)]'
-                      : 'bg-black/60 border-white/15 text-white/70 hover:border-white/30 hover:text-white'
-                  }`}
-                >
-                  <div
-                    className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-                      participantCategory === 'amity'
-                        ? 'bg-brand-red text-white'
-                        : 'bg-white/10 text-white/60'
-                    }`}
-                  >
-                    <GraduationCap className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="font-sans font-bold text-sm tracking-wide">
-                      YES — Amity Student
-                    </p>
-                    <p className="font-sans text-xs text-white/55 mt-0.5">
-                      Register with your Amity enrollment details
-                    </p>
-                  </div>
-                </button>
+          {/* What Your Pass Includes */}
+          <PassIncludes benefits={eventConfig.benefits} />
+        </div>
+      </div>
+    );
+  }
 
-                <button
-                  type="button"
-                  onClick={() => handleCategoryChange('external')}
-                  className={`flex items-center gap-3.5 p-4 rounded-xl border text-left transition-all duration-200 ${
-                    participantCategory === 'external'
-                      ? 'bg-brand-red/12 border-brand-red text-white shadow-[0_0_20px_rgba(230,43,30,0.12)]'
-                      : 'bg-black/60 border-white/15 text-white/70 hover:border-white/30 hover:text-white'
-                  }`}
-                >
-                  <div
-                    className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-                      participantCategory === 'external'
-                        ? 'bg-brand-red text-white'
-                        : 'bg-white/10 text-white/60'
-                    }`}
-                  >
-                    <Briefcase className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="font-sans font-bold text-sm tracking-wide">
-                      NO — External Participant
-                    </p>
-                    <p className="font-sans text-xs text-white/55 mt-0.5">
-                      Guests, professionals & other institutions
-                    </p>
-                  </div>
-                </button>
+  // Category disabled via Admin Event Config
+  if (!eventConfig.categories[normalizedCategory]?.enabled) {
+    return (
+      <div className="min-h-screen bg-black flex items-center justify-center px-6">
+        <div className="bg-[#0A0A0A] border border-white/15 rounded-2xl p-8 max-w-lg text-white space-y-4 text-center">
+          <h1 className="font-display text-3xl font-bold">Category Unavailable</h1>
+          <p className="text-white/70 font-sans">
+            {normalizedCategory === 'amity' ? 'Amity Student' : 'Non-Amity Student'} registration is currently closed for {event.title}.
+          </p>
+          <Button
+            onClick={handleBackFromForm}
+            className="bg-brand-red hover:bg-brand-ember text-white"
+          >
+            Choose Another Category
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  // STEP 2: Dedicated Registration Form (/register/:eventId/amity or /register/:eventId/external)
+  const isAmity = normalizedCategory === 'amity';
+  const showAmityDob = isAmity ? fieldCfg.dob_amity.enabled : true;
+  const activeFeeDisplay = isAmity ? amityFeeDisplay : externalFeeDisplay;
+  const inputBaseClass =
+    'bg-black/80 border-white/15 text-white placeholder:text-white/30 focus:border-brand-red focus-visible:ring-brand-red/30 h-11 rounded-lg transition-colors';
+
+  return (
+    <div className="min-h-screen bg-black py-12 sm:py-16 px-4 sm:px-6 relative overflow-hidden">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(230,43,30,0.14),_transparent_55%)]" />
+
+      <div className="max-w-4xl mx-auto relative z-10 space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Button
+            onClick={handleBackFromForm}
+            variant="outline"
+            className="border-white/15 bg-black/60 text-white/80 hover:text-white hover:bg-white/10"
+          >
+            <ArrowLeft className="w-4 h-4 mr-2" />
+            Change Category
+          </Button>
+        </div>
+
+        <motion.div
+          key={normalizedCategory}
+          initial={{ opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4 }}
+          className="space-y-8"
+        >
+          {/* Header */}
+          <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-5">
+            <div>
+              <p className="text-xs font-sans font-bold uppercase tracking-[0.25em] text-brand-red mb-2">
+                {isAmity ? 'Amity Student Pass' : 'Non-Amity Student Pass'} • {event.title}
+              </p>
+              <h1 className="font-display text-3xl sm:text-5xl font-bold text-white tracking-tight">
+                {event.theme}
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-white/65 font-sans mt-3">
+                <span className="inline-flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-brand-red" />
+                  {event.event_date}
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-brand-red" />
+                  {event.venue}
+                </span>
               </div>
             </div>
 
-            <div className="border-t border-white/10" />
+            {event.is_paid && (
+              <div className="rounded-xl border border-brand-red/35 bg-[#0A0A0A] px-5 py-3.5 shrink-0 md:text-right">
+                <p className="text-[11px] font-sans uppercase tracking-wider text-white/50">
+                  Registration Fee
+                </p>
+                <p className="font-display text-3xl font-bold text-brand-red">
+                  {activeFeeDisplay}
+                </p>
+              </div>
+            )}
+          </div>
 
-            {/* Dynamic Category Fields */}
-            <AnimatePresence mode="wait">
-              {participantCategory === 'amity' ? (
-                <motion.div
-                  key="amity-fields"
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
-                  transition={{ duration: 0.2 }}
-                  className="grid grid-cols-1 md:grid-cols-2 gap-5"
-                >
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Full Name <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="text"
-                      value={formData.name}
-                      onChange={(e) => handleFieldChange('name', e.target.value)}
-                      className={inputBaseClass}
-                      placeholder="John Doe"
-                    />
-                    {fieldErrors.name && (
-                      <p className="text-red-400 text-xs mt-1.5">{fieldErrors.name}</p>
+          {/* Event-Day Verification Notice */}
+          <div className="rounded-xl border border-brand-red/30 bg-brand-red/10 p-4 sm:p-5 flex items-start gap-3.5">
+            <IdCard className="w-5 h-5 text-brand-red shrink-0 mt-0.5" />
+            <div className="font-sans text-sm text-white/85 leading-relaxed">
+              <p className="font-bold text-white mb-0.5">Event-Day Verification Requirements</p>
+              <p className="text-white/75 text-xs sm:text-sm">
+                Please bring your <span className="text-white font-semibold">original, unmasked Aadhaar card</span>
+                {isAmity ? (
+                  <>
+                    {' '}and your <span className="text-white font-semibold">Amity University college ID card</span>
+                  </>
+                ) : null}{' '}
+                for verification at the entry gate. No document image uploads are required online.
+              </p>
+            </div>
+          </div>
+
+          {/* Registration Form */}
+          <form
+            onSubmit={handleSubmit}
+            noValidate
+            className="bg-[#0A0A0A] border border-white/10 rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {/* Full Name */}
+              <div>
+                <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
+                  {fieldCfg.name.label} <span className="text-brand-red">*</span>
+                </label>
+                <Input
+                  type="text"
+                  autoComplete="name"
+                  value={formData.name}
+                  onChange={(e) => handleFieldChange('name', e.target.value)}
+                  className={inputBaseClass}
+                  placeholder={isAmity ? 'Enter your full name' : 'Enter your full name'}
+                />
+                {fieldErrors.name && (
+                  <p className="text-red-400 text-xs mt-1.5" role="alert">{fieldErrors.name}</p>
+                )}
+              </div>
+
+              {/* Email */}
+              <div>
+                <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
+                  {fieldCfg.email.label} <span className="text-brand-red">*</span>
+                </label>
+                <Input
+                  type="email"
+                  autoComplete="email"
+                  value={formData.email}
+                  onChange={(e) => handleFieldChange('email', e.target.value)}
+                  className={inputBaseClass}
+                  placeholder="you@example.com"
+                />
+                {fieldErrors.email && (
+                  <p className="text-red-400 text-xs mt-1.5" role="alert">{fieldErrors.email}</p>
+                )}
+              </div>
+
+              {/* Mobile Number */}
+              <div>
+                <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
+                  {fieldCfg.contact_number.label} <span className="text-brand-red">*</span>
+                </label>
+                <Input
+                  type="tel"
+                  autoComplete="tel"
+                  value={formData.contact_number}
+                  onChange={(e) => handleFieldChange('contact_number', e.target.value)}
+                  className={inputBaseClass}
+                  placeholder="+91 9876543210"
+                />
+                {fieldErrors.contact_number && (
+                  <p className="text-red-400 text-xs mt-1.5" role="alert">
+                    {fieldErrors.contact_number}
+                  </p>
+                )}
+              </div>
+
+              {/* Aadhaar Number (Mandatory 12 digits, no upload) */}
+              <div>
+                <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
+                  {fieldCfg.aadhaar_number.label} <span className="text-brand-red">*</span>
+                </label>
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={12}
+                  value={formData.aadhaar_number}
+                  onChange={(e) => handleAadhaarChange(e.target.value)}
+                  className={`${inputBaseClass} font-mono tracking-wider`}
+                  placeholder="123456789012"
+                />
+                {fieldErrors.aadhaar_number ? (
+                  <p className="text-red-400 text-xs mt-1.5" role="alert">
+                    {fieldErrors.aadhaar_number}
+                  </p>
+                ) : (
+                  <p className="text-white/40 text-xs mt-1.5 font-sans">
+                    Numbers only. Stored securely as a hashed reference; never displayed on your ticket.
+                  </p>
+                )}
+              </div>
+
+              {/* Date of Birth (Mandatory for Non-Amity, Configurable Optional for Amity) */}
+              {showAmityDob && (
+                <div>
+                  <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
+                    {isAmity ? fieldCfg.dob_amity.label : fieldCfg.dob_external.label}{' '}
+                    {isAmity ? (
+                      <span className="text-white/40 text-xs font-normal">(optional)</span>
+                    ) : (
+                      <span className="text-brand-red">*</span>
                     )}
-                  </div>
+                  </label>
+                  <Input
+                    type="date"
+                    value={formData.dob}
+                    onChange={(e) => handleFieldChange('dob', e.target.value)}
+                    className={inputBaseClass}
+                  />
+                  {fieldErrors.dob && (
+                    <p className="text-red-400 text-xs mt-1.5" role="alert">{fieldErrors.dob}</p>
+                  )}
+                </div>
+              )}
 
+              {isAmity ? (
+                <>
+                  {/* Enrollment Number */}
                   <div>
                     <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Enrollment Number <span className="text-brand-red">*</span>
+                      {fieldCfg.enrollment_number.label} <span className="text-brand-red">*</span>
                     </label>
                     <Input
                       type="text"
@@ -445,64 +805,16 @@ const RegisterForm = () => {
                       placeholder="A12345678"
                     />
                     {fieldErrors.enrollment_number && (
-                      <p className="text-red-400 text-xs mt-1.5">
+                      <p className="text-red-400 text-xs mt-1.5" role="alert">
                         {fieldErrors.enrollment_number}
                       </p>
                     )}
                   </div>
 
+                  {/* Course */}
                   <div>
                     <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Date of Birth <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="date"
-                      value={formData.dob}
-                      onChange={(e) => handleFieldChange('dob', e.target.value)}
-                      className={inputBaseClass}
-                    />
-                    {fieldErrors.dob && (
-                      <p className="text-red-400 text-xs mt-1.5">{fieldErrors.dob}</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Contact Number <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="tel"
-                      value={formData.contact_number}
-                      onChange={(e) => handleFieldChange('contact_number', e.target.value)}
-                      className={inputBaseClass}
-                      placeholder="+91 9876543210"
-                    />
-                    {fieldErrors.contact_number && (
-                      <p className="text-red-400 text-xs mt-1.5">
-                        {fieldErrors.contact_number}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Email <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="email"
-                      value={formData.email}
-                      onChange={(e) => handleFieldChange('email', e.target.value)}
-                      className={inputBaseClass}
-                      placeholder="john@example.com"
-                    />
-                    {fieldErrors.email && (
-                      <p className="text-red-400 text-xs mt-1.5">{fieldErrors.email}</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Course <span className="text-brand-red">*</span>
+                      {fieldCfg.course.label} <span className="text-brand-red">*</span>
                     </label>
                     <Input
                       type="text"
@@ -512,13 +824,14 @@ const RegisterForm = () => {
                       placeholder="B.Tech CSE"
                     />
                     {fieldErrors.course && (
-                      <p className="text-red-400 text-xs mt-1.5">{fieldErrors.course}</p>
+                      <p className="text-red-400 text-xs mt-1.5" role="alert">{fieldErrors.course}</p>
                     )}
                   </div>
 
-                  <div className="md:col-span-2">
+                  {/* School */}
+                  <div>
                     <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      School <span className="text-brand-red">*</span>
+                      {fieldCfg.school.label} <span className="text-brand-red">*</span>
                     </label>
                     <Input
                       type="text"
@@ -528,134 +841,64 @@ const RegisterForm = () => {
                       placeholder="School of Engineering & Technology"
                     />
                     {fieldErrors.school && (
-                      <p className="text-red-400 text-xs mt-1.5">{fieldErrors.school}</p>
+                      <p className="text-red-400 text-xs mt-1.5" role="alert">{fieldErrors.school}</p>
                     )}
                   </div>
-                </motion.div>
+                </>
               ) : (
-                <motion.div
-                  key="external-fields"
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
-                  transition={{ duration: 0.2 }}
-                  className="grid grid-cols-1 md:grid-cols-2 gap-5"
-                >
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Full Name <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="text"
-                      value={formData.name}
-                      onChange={(e) => handleFieldChange('name', e.target.value)}
-                      className={inputBaseClass}
-                      placeholder="Jane Smith"
-                    />
-                    {fieldErrors.name && (
-                      <p className="text-red-400 text-xs mt-1.5">{fieldErrors.name}</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Email Address <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="email"
-                      value={formData.email}
-                      onChange={(e) => handleFieldChange('email', e.target.value)}
-                      className={inputBaseClass}
-                      placeholder="jane@organization.com"
-                    />
-                    {fieldErrors.email && (
-                      <p className="text-red-400 text-xs mt-1.5">{fieldErrors.email}</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Mobile Number <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="tel"
-                      value={formData.contact_number}
-                      onChange={(e) => handleFieldChange('contact_number', e.target.value)}
-                      className={inputBaseClass}
-                      placeholder="+91 9876543210"
-                    />
-                    {fieldErrors.contact_number && (
-                      <p className="text-red-400 text-xs mt-1.5">
-                        {fieldErrors.contact_number}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
-                      Organization / Institution <span className="text-brand-red">*</span>
-                    </label>
-                    <Input
-                      type="text"
-                      value={formData.organization}
-                      onChange={(e) => handleFieldChange('organization', e.target.value)}
-                      className={inputBaseClass}
-                      placeholder="Company, University, or Independent"
-                    />
-                    {fieldErrors.organization && (
-                      <p className="text-red-400 text-xs mt-1.5">
-                        {fieldErrors.organization}
-                      </p>
-                    )}
-                  </div>
-                </motion.div>
+                /* Institution / Organization */
+                <div>
+                  <label className="text-white/85 font-sans text-sm font-medium mb-2 block">
+                    {fieldCfg.organization.label} <span className="text-brand-red">*</span>
+                  </label>
+                  <Input
+                    type="text"
+                    value={formData.organization}
+                    onChange={(e) => handleFieldChange('organization', e.target.value)}
+                    className={inputBaseClass}
+                    placeholder="College, University, or Organization"
+                  />
+                  {fieldErrors.organization && (
+                    <p className="text-red-400 text-xs mt-1.5" role="alert">
+                      {fieldErrors.organization}
+                    </p>
+                  )}
+                </div>
               )}
-            </AnimatePresence>
+            </div>
 
-            {/* Payment Section */}
+            {/* Pass Benefits Summary before Payment */}
+            <div className="pt-2">
+              <PassIncludes compact benefits={eventConfig.benefits} />
+            </div>
+
+            {/* Payment Summary */}
             {event.is_paid && (
-              <div className="border-t border-white/10 pt-6 space-y-5">
-                {participantCategory === 'external' && !isExternalDetailsComplete ? (
-                  <div className="bg-black/60 border border-white/10 rounded-xl p-5 flex items-center gap-3 text-white/60 text-sm font-sans">
-                    <CreditCard className="w-5 h-5 text-brand-red shrink-0" />
-                    <span>
-                      Complete all required participant details above to view the payable
-                      registration amount and payment instructions.
+              <div className="border-t border-white/10 pt-6 space-y-3">
+                <div className="bg-black/70 border border-brand-red/30 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-xl font-bold text-white">
+                      Payment Details
+                    </h3>
+                    <p className="text-white/55 font-sans text-xs mt-0.5">
+                      {isAmity
+                        ? 'Configured Amity Student Registration Fee (verified securely on server)'
+                        : 'Configured Non-Amity Student Registration Fee (verified securely on server)'}
+                    </p>
+                  </div>
+                  <div className="sm:text-right">
+                    <span className="text-white/50 text-xs font-sans uppercase tracking-wider block">
+                      Payable Amount
+                    </span>
+                    <span className="text-brand-red font-display font-bold text-3xl">
+                      {activeFeeDisplay}
                     </span>
                   </div>
-                ) : (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="space-y-5"
-                  >
-                    <div className="bg-black/70 border border-brand-red/30 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                      <div>
-                        <h3 className="font-display text-xl font-bold text-white">
-                          Payment Details
-                        </h3>
-                        <p className="text-white/55 font-sans text-xs mt-0.5">
-                          {participantCategory === 'external'
-                            ? 'Applicable External Participant Registration Fee'
-                            : 'Applicable Amity Student Registration Fee'}
-                        </p>
-                      </div>
-                      <div className="sm:text-right">
-                        <span className="text-white/50 text-xs font-sans uppercase tracking-wider block">
-                          Payable Amount
-                        </span>
-                        <span className="text-brand-red font-display font-bold text-3xl">
-                          {feeDisplay}
-                        </span>
-                      </div>
-                    </div>
-
-                    <p className="text-white/70 text-sm leading-relaxed">
-                      Submit your details to request a seat. Payment opens only after a seat is reserved;
-                      your ticket is issued after secure payment verification.
-                    </p>
-                  </motion.div>
-                )}
+                </div>
+                <p className="text-white/65 text-xs sm:text-sm leading-relaxed font-sans">
+                  Submit your details to request a seat. Payment opens only after a seat is reserved;
+                  your QR pass is issued after secure payment verification.
+                </p>
               </div>
             )}
 
@@ -676,16 +919,31 @@ const RegisterForm = () => {
                 {submitting ? (
                   <span className="inline-flex items-center gap-2">
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    Securing Your Seat...
+                    {eventConfig.waiting_screen.message}
                   </span>
+                ) : event.is_paid ? (
+                  `Continue to Payment • ${activeFeeDisplay}`
                 ) : (
-                  'Request a Seat'
+                  'Complete Registration'
                 )}
               </Button>
             </div>
           </form>
         </motion.div>
       </div>
+
+      <WaitingOverlay
+        show={showOverlayError && Boolean(flow.error) && !submitting}
+        message={eventConfig.waiting_screen.message}
+        theme={eventConfig.waiting_screen.theme}
+        error={flow.error}
+        onRetry={() => {
+          setShowOverlayError(false);
+          const synthetic = { preventDefault: () => {} };
+          handleSubmit(synthetic);
+        }}
+        onDismiss={() => setShowOverlayError(false)}
+      />
     </div>
   );
 };

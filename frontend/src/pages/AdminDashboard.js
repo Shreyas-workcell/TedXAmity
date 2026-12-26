@@ -9,6 +9,7 @@ import GalleryTab from '@/components/admin/GalleryTab';
 import TeaserTab from '@/components/admin/TeaserTab';
 import ScannerTab from '@/components/admin/ScannerTab';
 import VolunteersTab from '@/components/admin/VolunteersTab';
+import EventConfigTab from '@/components/admin/EventConfigTab';
 import { BACKEND_URL } from '@/lib/api';
 
 const isVideoAsset = (url = '') => /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
@@ -398,7 +399,7 @@ const AdminDashboard = () => {
     );
   }
 
-  const allTabs = ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'registrations', 'volunteers', 'scanner'];
+  const allTabs = ['speakers', 'events', 'team', 'gallery', 'teaser', 'active-events', 'event-config', 'registrations', 'volunteers', 'scanner'];
   const visibleTabs = user?.role === 'volunteer' ? ['scanner'] : allTabs;
   const activeDashboardTab = user?.role === 'volunteer' ? 'scanner' : activeTab;
 
@@ -446,6 +447,7 @@ const AdminDashboard = () => {
         {activeDashboardTab === 'gallery' && <GalleryTab token={token} />}
         {activeDashboardTab === 'teaser' && <TeaserTab token={token} />}
         {activeDashboardTab === 'volunteers' && user?.role === 'admin' && <VolunteersTab token={token} />}
+        {activeDashboardTab === 'event-config' && user?.role === 'admin' && <EventConfigTab token={token} />}
         {activeDashboardTab === 'scanner' && <ScannerTab token={token} user={user || { role: 'admin', user: 'Admin' }} />}
 
         {(activeDashboardTab === 'speakers' || activeDashboardTab === 'events' || activeDashboardTab === 'team' || activeDashboardTab === 'active-events') && (
@@ -750,7 +752,34 @@ const FormModal = ({ show, onClose, onSave, type, editingItem, token }) => {
               </div>
               {formData.is_paid && (
                 <>
-                  <Input placeholder="Fee Amount (e.g., ₹500)" value={formData.fee_amount || ''} onChange={(e) => setFormData({...formData, fee_amount: e.target.value})} className="bg-black border-white/20 text-white" />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-white/70 font-sans text-xs mb-1 block">Amity Student Price (₹)</label>
+                      <Input
+                        placeholder="499"
+                        value={
+                          formData.amity_fee_amount !== undefined && formData.amity_fee_amount !== null && !/^free$/i.test(String(formData.amity_fee_amount).trim())
+                            ? formData.amity_fee_amount
+                            : (formData.fee_amount && !/^free$/i.test(String(formData.fee_amount).trim()) ? formData.fee_amount : '499')
+                        }
+                        onChange={(e) => setFormData({...formData, amity_fee_amount: e.target.value})}
+                        className="bg-black border-white/20 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-white/70 font-sans text-xs mb-1 block">Non-Amity Student Price (₹)</label>
+                      <Input
+                        placeholder="499"
+                        value={
+                          formData.external_fee_amount !== undefined && formData.external_fee_amount !== null && !/^free$/i.test(String(formData.external_fee_amount).trim())
+                            ? formData.external_fee_amount
+                            : (formData.fee_amount && !/^free$/i.test(String(formData.fee_amount).trim()) ? formData.fee_amount : '499')
+                        }
+                        onChange={(e) => setFormData({...formData, external_fee_amount: e.target.value})}
+                        className="bg-black border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
                   <Input placeholder="UPI ID (optional)" value={formData.upi_id || ''} onChange={(e) => setFormData({...formData, upi_id: e.target.value})} className="bg-black border-white/20 text-white" />
                   <Input placeholder="Payment Link (optional)" value={formData.payment_link || ''} onChange={(e) => setFormData({...formData, payment_link: e.target.value})} className="bg-black border-white/20 text-white" />
                   <AssetUploadField
@@ -900,6 +929,13 @@ const GalleryModal = ({ show, onClose, event, images, onAddImage, onDeleteImage,
 };
 
 // Active Events List
+const formatAdminFee = (value) => {
+  if (value === null || value === undefined || String(value).trim() === '') return '₹499';
+  const trimmed = String(value).trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return `₹${trimmed}`;
+  return trimmed;
+};
+
 const ActiveEventsList = ({ events, onEdit, onDelete }) => (
   <div className="grid gap-4">
     {events.length === 0 ? (
@@ -924,7 +960,12 @@ const ActiveEventsList = ({ events, onEdit, onDelete }) => (
                   <span className="text-white/40">Seats:</span> <span className="text-white">{event.seats_filled} / {event.total_seats}</span>
                 </div>
                 <div>
-                  <span className="text-white/40">Fee:</span> <span className="text-white">{event.is_paid ? event.fee_amount : 'Free'}</span>
+                  <span className="text-white/40">Fee:</span>{' '}
+                  <span className="text-white">
+                    {event.is_paid
+                      ? `Amity ${formatAdminFee(event.amity_fee_amount ?? event.fee_amount)} / Non-Amity ${formatAdminFee(event.external_fee_amount ?? event.fee_amount)}`
+                      : 'Free'}
+                  </span>
                 </div>
               </div>
               {event.is_active ? (

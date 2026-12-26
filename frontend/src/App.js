@@ -41,6 +41,7 @@ function App() {
           <Route path="/admin" element={<AdminDashboard />} />
           <Route path="/register" element={<Register />} />
           <Route path="/register/:eventId" element={<RegisterForm />} />
+          <Route path="/register/:eventId/:category" element={<RegisterForm />} />
           <Route path="/recruitment" element={<Recruitment />} />
         </Routes>
       </BrowserRouter>
